@@ -11,7 +11,7 @@
 set -u
 input=$1
 keep=${2:-}
-template=9200
+template=${TEMPLATE:-9201}
 vmid=9210
 ip=10.91.0.110
 infra=10.91.0.20
