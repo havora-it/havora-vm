@@ -8,6 +8,9 @@
 #
 # Aufruf: run-s1.sh <eingabe-verzeichnis> [--keep | --stop-after-s10]
 # <eingabe>: *.deb, freehold.yaml, secrets.yaml, sut-prepare.sh, mssntp.py
+#   (BASE=bashclub-os: zusätzlich bashclub-os-sut.sh)
+# BASE=bashclub-os: Testserver aus der bashclub-OS-ISO statt aus der Vorlage
+# (Root auf ZFS, rpool vom Installer, OS-Updates über bashclub-updates)
 set -u
 input=$1
 keep=${2:-}
@@ -39,16 +42,22 @@ wait_sut() {
 }
 wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M fo-identity@ is-active -q samba-dc.service; do sleep 5; done'"; }
 
-echo "== VM $vmid aus Vorlage $template"
-# Rest eines früheren Laufs (--keep): erst stoppen, sonst scheitert destroy
-if qm status "$vmid" >/dev/null 2>&1; then
-	qm stop "$vmid" >/dev/null 2>&1
-	qm destroy "$vmid" --purge >/dev/null || { echo "VM $vmid lässt sich nicht löschen"; exit 1; }
+base=${BASE:-debian}
+if [ "$base" = bashclub-os ]; then
+	echo "== VM $vmid mit bashclub OS aus der ISO"
+	sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" 52:54:00:91:01:10 || { echo "Installation gescheitert"; exit 1; }
+else
+	echo "== VM $vmid aus Vorlage $template"
+	# Rest eines früheren Laufs (--keep): erst stoppen, sonst scheitert destroy
+	if qm status "$vmid" >/dev/null 2>&1; then
+		qm stop "$vmid" >/dev/null 2>&1
+		qm destroy "$vmid" --purge >/dev/null || { echo "VM $vmid lässt sich nicht löschen"; exit 1; }
+	fi
+	qm clone "$template" "$vmid" --name freehold-e2e-s1 >/dev/null || { echo "Klonen gescheitert"; exit 1; }
+	qm set "$vmid" --ipconfig0 "ip=$ip/24,gw=10.91.0.1" --memory 6144 --cores 4 \
+		--scsi1 local-lvm:20,discard=on >/dev/null || exit 1
+	qm start "$vmid" || exit 1
 fi
-qm clone "$template" "$vmid" --name freehold-e2e-s1 >/dev/null || { echo "Klonen gescheitert"; exit 1; }
-qm set "$vmid" --ipconfig0 "ip=$ip/24,gw=10.91.0.1" --memory 6144 --cores 4 \
-	--scsi1 local-lvm:20,discard=on >/dev/null || exit 1
-qm start "$vmid" || exit 1
 wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
 
 thp=$(infra "sudo tang-show-keys" | head -1)
@@ -67,6 +76,15 @@ check "freehold apply (Exit-Code 0)" sut "freehold apply"
 check "Idempotenz: apply -n leer" sut "freehold apply -n | grep -qx 'Keine Änderungen.'"
 check "Status: nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/freehold | grep -E '^[123] '"
 
+if [ "$base" = bashclub-os ]; then
+	echo "== S1: OS-Updates über bashclub OS"
+	check "updates.conf aus der Antwortdatei (freehold), übernommen" sut "grep -qx 'REBOOT=asap' /etc/bashclub/updates.conf && grep -qx 'UPDATE_CALENDAR=\"hourly\"' /etc/bashclub/updates.conf && systemctl cat bashclub-reboot.timer | grep -q 'OnCalendar=\\*:0/15' && systemctl is-active -q bashclub-updates-apply.service"
+	check "keine eigene Neustart-Mechanik von freehold" sut "! systemctl cat freehold-reboot.timer >/dev/null 2>&1 && test ! -e /etc/apt/apt.conf.d/52freehold-unattended-upgrades"
+	# Die Pakete dürfen keinen Kernel ohne ZFS mitbringen (wireguard-tools
+	# empfiehlt wireguard-modules; ZBM startete sonst den -rt-Kernel)
+	check "Reboot-Guard: jeder Kernel mit ZFS" sut "bashclub-be check-reboot"
+fi
+
 echo "== S10: DC vom Client"
 check "DNS SRV" infra "dig +short @$ip _ldap._tcp.ad.e2e.example.org SRV | grep -q 'dc.ad.e2e.example.org'"
 # Erste Weiterleitung braucht Anlauf (DoT-Verbindung, DNSSEC-Anker von unbound)
@@ -83,6 +101,10 @@ fi
 echo "== S1: Neustart, Entsperren über Tang"
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
+if [ "$base" = bashclub-os ]; then
+	# Pakete seit dem Start: der Neustart war ein Probe-Boot
+	check "Probe-Boot nach der Installation bestätigt" sut "grep -q 'Probe-Boot: rpool/ROOT/debian' /var/lib/bashclub-be/last-prepare && systemctl is-active -q bashclub-be-confirm.service && test \$(zpool get -H -o value bootfs rpool) = rpool/ROOT/debian"
+fi
 check "rpool/fo entsperrt" sut "test \$(zfs get -H -o value keystatus rpool/fo) = available"
 check "DC healthy nach Neustart" wait_dc
 check "Status nach Neustart grün" sut "! /usr/lib/check_mk_agent/local/freehold | grep -E '^[23] '"

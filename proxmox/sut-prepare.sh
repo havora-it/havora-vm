@@ -1,7 +1,8 @@
 #!/bin/sh
 # Auf dem frischen Testserver als root: das, was später der Installer
-# (freehold-iso) erledigt, plus Testeinstellungen. Ohne Root auf ZFS (ZBM
-# testet Spike B getrennt).
+# (freehold-iso) erledigt, plus Testeinstellungen. Debian-Vorlage: Pool rpool
+# auf <platte>; bashclub OS: rpool (Root auf ZFS) gibt es schon, nur
+# rpool/fo kommt dazu.
 #
 # Aufruf: sut-prepare.sh <platte> <tang-url> <tang-thp> <registry-ip>
 set -eu
@@ -14,9 +15,14 @@ registry_ip=$4
 cloud-init status --wait >/dev/null 2>&1 || true
 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y clevis >/dev/null
 
-# Pool und Datasets wie im Produkt (ADR 0005, repos.md)
-zpool create -f -o ashift=12 -O compression=lz4 -O xattr=sa -O acltype=posixacl \
-	-O dnodesize=auto -O atime=off -O mountpoint=none rpool "$disk"
+# Pool und Datasets wie im Produkt (ADR 0005, repos.md); nie über einen
+# vorhandenen Pool (bashclub OS: <platte> ist die Systemplatte)
+if zpool list rpool >/dev/null 2>&1; then
+	echo "rpool vorhanden (bashclub OS), nur rpool/fo"
+else
+	zpool create -f -o ashift=12 -O compression=lz4 -O xattr=sa -O acltype=posixacl \
+		-O dnodesize=auto -O atime=off -O mountpoint=none rpool "$disk"
+fi
 # Strenge umask nur für Schlüssel: Sonst entstünde z. B. /etc/containers
 # mit 0700, und Dienstnutzer kämen nicht an ihre Quadlets (im ersten Lauf so)
 (
