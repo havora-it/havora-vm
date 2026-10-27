@@ -91,6 +91,7 @@ check "DNS SRV" infra "dig +short @$ip _ldap._tcp.ad.e2e.example.org SRV | grep 
 check "DNS-Forwarder über unbound (≤ 30 s)" infra "for _ in 1 2 3 4 5 6; do dig +short @$ip debian.org | grep -q . && exit 0; sleep 5; done; exit 1"
 check "LDAPS-Bind Administrator" sh -c "ssh $ssh_opts root@$ip 'tr -d \"\\n\" < /var/lib/freehold/secrets/samba_admin' | ssh $ssh_opts debian@$infra 'umask 077; cat > /tmp/e2e-pw; LDAPTLS_REQCERT=never ldapwhoami -x -H ldaps://$ip -D administrator@ad.e2e.example.org -y /tmp/e2e-pw; rc=\$?; rm -f /tmp/e2e-pw; exit \$rc'"
 check "SMB2 abgewiesen" infra "! smbclient -N -L //$ip -m SMB2 --option='client max protocol=SMB2_10' 2>&1 | grep -q Sharename"
+check "Kerberos: kein Dollar-Ticket (implicit dollar = no)" sut "testparm -s --parameter-name='kdc name match implicit dollar without canonicalization' 2>/dev/null | grep -qx No"
 check "Signiertes NTP (MS-SNTP)" infra "python3 /tmp/mssntp.py $ip 1000 1b | grep -q 'MAC gesetzt'"
 
 if [ "$keep" = --stop-after-s10 ]; then
