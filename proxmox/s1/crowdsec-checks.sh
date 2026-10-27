@@ -48,6 +48,9 @@ wait_for() {
 }
 
 case "$cmd" in
+set-count)
+	set_count "$1" blacklists
+	;;
 dienste)
 	systemctl is-active -q crowdsec.service crowdsec-firewall-bouncer.service \
 		havora-crowdsec-sync.service havora-crowdsec-import.timer
@@ -86,7 +89,9 @@ spamhaus)
 	echo "MESSUNG $(list_state spamhaus-drop copyright)"
 	test "$v4" -gt 1000 && test "$v6" -gt 20
 	test "$(active havora-list:spamhaus-drop:)" -eq "$v4"
-	wait_for 40 sh -c "test \$(nft -j list table ip crowdsec | grep -o '\"prefix\"' | wc -l) -ge $((v4 - 50))"
+	# Das Intervall-Set fasst benachbarte Netze zusammen: etwas weniger Elemente
+	wait_for 40 sh -c "test \$(sh $0 set-count 'ip crowdsec') -ge $((v4 - 50))"
+	wait_for 40 sh -c "test \$(sh $0 set-count 'ip6 crowdsec6') -ge $((v6 - 5))"
 	;;
 doppelte)
 	# Zweiter Import: neue Generation, alte gelöscht, keine Doppelten
