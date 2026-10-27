@@ -7,7 +7,7 @@
 # <eingabe>, Prüfungen, danach VM löschen (--keep: behalten).
 #
 # Aufruf: run-s1.sh <eingabe-verzeichnis> [--keep | --stop-after-s10]
-# <eingabe>: *.deb, freehold.yaml, secrets.yaml, sut-prepare.sh, mssntp.py
+# <eingabe>: *.deb, havora.yaml, secrets.yaml, sut-prepare.sh, mssntp.py
 #   (BASE=bashclub-os: zusätzlich bashclub-os-sut.sh)
 # BASE=bashclub-os: Testserver aus der bashclub-OS-ISO statt aus der Vorlage
 # (Root auf ZFS, rpool vom Installer, OS-Updates über bashclub-updates)
@@ -53,7 +53,7 @@ else
 		qm stop "$vmid" >/dev/null 2>&1
 		qm destroy "$vmid" --purge >/dev/null || { echo "VM $vmid lässt sich nicht löschen"; exit 1; }
 	fi
-	qm clone "$template" "$vmid" --name freehold-e2e-s1 >/dev/null || { echo "Klonen gescheitert"; exit 1; }
+	qm clone "$template" "$vmid" --name havora-e2e-s1 >/dev/null || { echo "Klonen gescheitert"; exit 1; }
 	qm set "$vmid" --ipconfig0 "ip=$ip/24,gw=10.91.0.1" --memory 6144 --cores 4 \
 		--scsi1 local-lvm:20,discard=on >/dev/null || exit 1
 	qm start "$vmid" || exit 1
@@ -63,23 +63,23 @@ wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
 thp=$(infra "sudo tang-show-keys" | head -1)
 scp $ssh_opts -q "$input/mssntp.py" "debian@$infra:/tmp/mssntp.py"
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
-scp $ssh_opts -q "$input"/*.deb "$input/freehold.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" "root@$ip:/root/"
+scp $ssh_opts -q "$input"/*.deb "$input/havora.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" "root@$ip:/root/"
 check "Installer-Ersatz (Pool, Tang, Test-Registry)" sut "sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
 check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb"
 # Ohne Grundlage sind alle weiteren Prüfungen wertlos
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
-sut "sed -i 's/__TANG_THP__/$thp/' /root/freehold.yaml && install -m 0600 /root/freehold.yaml /root/secrets.yaml /var/lib/freehold/"
+sut "sed -i 's/__TANG_THP__/$thp/' /root/havora.yaml && install -m 0600 /root/havora.yaml /root/secrets.yaml /var/lib/havora/"
 
 echo "== S1: Installation aus Antwortdatei"
-check "freehold validate" sut "freehold validate"
-check "freehold apply (Exit-Code 0)" sut "freehold apply"
-check "Idempotenz: apply -n leer" sut "freehold apply -n | grep -qx 'Keine Änderungen.'"
-check "Status: nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/freehold | grep -E '^[123] '"
+check "havora validate" sut "havora validate"
+check "havora apply (Exit-Code 0)" sut "havora apply"
+check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Status: nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
 
 if [ "$base" = bashclub-os ]; then
 	echo "== S1: OS-Updates über bashclub OS"
-	check "updates.conf aus der Antwortdatei (freehold), übernommen" sut "grep -qx 'REBOOT=asap' /etc/bashclub/updates.conf && grep -qx 'UPDATE_CALENDAR=\"hourly\"' /etc/bashclub/updates.conf && systemctl cat bashclub-reboot.timer | grep -q 'OnCalendar=\\*:0/15' && systemctl is-active -q bashclub-updates-apply.service"
-	check "keine eigene Neustart-Mechanik von freehold" sut "! systemctl cat freehold-reboot.timer >/dev/null 2>&1 && test ! -e /etc/apt/apt.conf.d/52freehold-unattended-upgrades"
+	check "updates.conf aus der Antwortdatei (havora), übernommen" sut "grep -qx 'REBOOT=asap' /etc/bashclub/updates.conf && grep -qx 'UPDATE_CALENDAR=\"hourly\"' /etc/bashclub/updates.conf && systemctl cat bashclub-reboot.timer | grep -q 'OnCalendar=\\*:0/15' && systemctl is-active -q bashclub-updates-apply.service"
+	check "keine eigene Neustart-Mechanik von havora" sut "! systemctl cat havora-reboot.timer >/dev/null 2>&1 && test ! -e /etc/apt/apt.conf.d/52havora-unattended-upgrades"
 	# Die Pakete dürfen keinen Kernel ohne ZFS mitbringen (wireguard-tools
 	# empfiehlt wireguard-modules; ZBM startete sonst den -rt-Kernel)
 	check "Reboot-Guard: jeder Kernel mit ZFS" sut "bashclub-be check-reboot"
@@ -89,7 +89,7 @@ echo "== S10: DC vom Client"
 check "DNS SRV" infra "dig +short @$ip _ldap._tcp.ad.e2e.example.org SRV | grep -q 'dc.ad.e2e.example.org'"
 # Erste Weiterleitung braucht Anlauf (DoT-Verbindung, DNSSEC-Anker von unbound)
 check "DNS-Forwarder über unbound (≤ 30 s)" infra "for _ in 1 2 3 4 5 6; do dig +short @$ip debian.org | grep -q . && exit 0; sleep 5; done; exit 1"
-check "LDAPS-Bind Administrator" sh -c "ssh $ssh_opts root@$ip 'tr -d \"\\n\" < /var/lib/freehold/secrets/samba_admin' | ssh $ssh_opts debian@$infra 'umask 077; cat > /tmp/e2e-pw; LDAPTLS_REQCERT=never ldapwhoami -x -H ldaps://$ip -D administrator@ad.e2e.example.org -y /tmp/e2e-pw; rc=\$?; rm -f /tmp/e2e-pw; exit \$rc'"
+check "LDAPS-Bind Administrator" sh -c "ssh $ssh_opts root@$ip 'tr -d \"\\n\" < /var/lib/havora/secrets/samba_admin' | ssh $ssh_opts debian@$infra 'umask 077; cat > /tmp/e2e-pw; LDAPTLS_REQCERT=never ldapwhoami -x -H ldaps://$ip -D administrator@ad.e2e.example.org -y /tmp/e2e-pw; rc=\$?; rm -f /tmp/e2e-pw; exit \$rc'"
 check "SMB2 abgewiesen" infra "! smbclient -N -L //$ip -m SMB2 --option='client max protocol=SMB2_10' 2>&1 | grep -q Sharename"
 check "Kerberos: kein Dollar-Ticket (implicit dollar = no)" sut "testparm -s --parameter-name='kdc name match implicit dollar without canonicalization' 2>/dev/null | grep -qx No"
 check "Signiertes NTP (MS-SNTP)" infra "python3 /tmp/mssntp.py $ip 1000 1b | grep -q 'MAC gesetzt'"
@@ -108,8 +108,8 @@ if [ "$base" = bashclub-os ]; then
 fi
 check "rpool/fo entsperrt" sut "test \$(zfs get -H -o value keystatus rpool/fo) = available"
 check "DC healthy nach Neustart" wait_dc
-check "Status nach Neustart grün" sut "! /usr/lib/check_mk_agent/local/freehold | grep -E '^[23] '"
-check "apply -n nach Neustart leer" sut "freehold apply -n | grep -qx 'Keine Änderungen.'"
+check "Status nach Neustart grün" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[23] '"
+check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== S1: Gegenprobe ohne Tang"
 infra "sudo systemctl stop tangd.socket"
@@ -117,7 +117,7 @@ sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
 check "rpool/fo bleibt gesperrt" sut "test \$(zfs get -H -o value keystatus rpool/fo) = unavailable"
 check "Kein Dienst-Manager von fo-identity" sut "! systemctl is-active -q user@\$(id -u fo-identity).service"
-check "Status meldet gesperrte Daten" sut "/usr/lib/check_mk_agent/local/freehold | grep -q '^2 \"Freehold Daten\"'"
+check "Status meldet gesperrte Daten" sut "/usr/lib/check_mk_agent/local/havora | grep -q '^2 \"Havora Daten\"'"
 infra "sudo systemctl start tangd.socket"
 check "Nach Tang-Start entsperrt (≤ 60 s)" sut "timeout 60 sh -c 'until test \$(zfs get -H -o value keystatus rpool/fo) = available; do sleep 3; done'"
 check "DC healthy nach Wiederanlauf" wait_dc 300

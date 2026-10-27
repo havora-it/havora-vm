@@ -1,11 +1,11 @@
 #!/bin/sh
 # Test-Registry auf der Infra-VM (Sandbox: spike-client), als root.
-# registry:2 mit selbst signiertem Zertifikat für registry.freehold-office.de
+# registry:2 mit selbst signiertem Zertifikat für registry.havora-it.de
 # auf Port 443 (80 belegt Tang). Nur für Tests: Der Testserver bekommt den
 # Namen per /etc/hosts und die Registry als "insecure" (sut-registry.conf).
 # Wiederholbar. Aufruf: infra-registry.sh
 set -eu
-name=registry.freehold-office.de
+name=registry.havora-it.de
 dir=/srv/e2e-registry
 DEBIAN_FRONTEND=noninteractive apt-get install -qq -y podman openssl >/dev/null
 mkdir -p "$dir/data" "$dir/certs"

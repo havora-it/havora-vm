@@ -1,6 +1,6 @@
 #!/bin/sh
 # Auf dem frischen Testserver als root: das, was später der Installer
-# (freehold-iso) erledigt, plus Testeinstellungen. Debian-Vorlage: Pool rpool
+# (havora-iso) erledigt, plus Testeinstellungen. Debian-Vorlage: Pool rpool
 # auf <platte>; bashclub OS: rpool (Root auf ZFS) gibt es schon, nur
 # rpool/fo kommt dazu.
 #
@@ -31,22 +31,22 @@ fi
 	openssl rand -hex 32 >"$key"
 	zfs create -o encryption=aes-256-gcm -o keyformat=hex -o keylocation=prompt \
 		-o mountpoint=/srv/fo rpool/fo <"$key"
-	mkdir -p /etc/freehold
+	mkdir -p /etc/havora
 	clevis encrypt sss "{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"$tang_url\",\"thp\":\"$tang_thp\"}]}}" \
-		<"$key" >/etc/freehold/key.jwe
+		<"$key" >/etc/havora/key.jwe
 	# Hinterlegung des Rohschlüssels: im Test nur auf dem Server selbst
 	mv "$key" /root/e2e-rohschluessel.hex
 )
-zfs create -o mountpoint=/var/lib/freehold rpool/fo/freehold
-chmod 0700 /var/lib/freehold
+zfs create -o mountpoint=/var/lib/havora rpool/fo/havora
+chmod 0700 /var/lib/havora
 
-# Nur Test: eigene Registry statt registry.freehold-office.de
-echo "$registry_ip registry.freehold-office.de" >>/etc/hosts
+# Nur Test: eigene Registry statt registry.havora-it.de
+echo "$registry_ip registry.havora-it.de" >>/etc/hosts
 mkdir -p /etc/containers/registries.conf.d
 cat >/etc/containers/registries.conf.d/99-e2e.conf <<C
 # Nur E2E-Test (freehold-vm): Test-Registry mit selbst signiertem Zertifikat
 [[registry]]
-location = "registry.freehold-office.de"
+location = "registry.havora-it.de"
 insecure = true
 C
-echo "vorbereitet: rpool/fo (Tang $tang_url), /var/lib/freehold, Test-Registry $registry_ip"
+echo "vorbereitet: rpool/fo (Tang $tang_url), /var/lib/havora, Test-Registry $registry_ip"

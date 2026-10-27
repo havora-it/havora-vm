@@ -39,7 +39,7 @@ umount "$work/mnt"
 # Schlüssel; Updates ohne automatischen Neustart (Neustarts steuert der Test)
 cat >"$work/www/install.yaml" <<Y
 version: 1
-hostname: freehold-e2e
+hostname: havora-e2e
 updates: {auto: true, reboot: never}
 ssh_authorized_keys: ["$(cat /root/.ssh/id_ed25519.pub)"]
 mirror: http://10.91.0.20:3142/deb.debian.org/debian
@@ -55,7 +55,7 @@ if qm status "$vmid" >/dev/null 2>&1; then
 	qm destroy "$vmid" --purge >/dev/null
 fi
 cmdline="boot=live components noprompt locales=de_DE.UTF-8 keyboard-layouts=de console=ttyS0,115200 console=tty0 bashclub.config=http://$host:$port/install.yaml"
-qm create "$vmid" --name freehold-e2e-bashclub-os --memory 6144 --cores 4 --machine q35 --bios ovmf \
+qm create "$vmid" --name havora-e2e-bashclub-os --memory 6144 --cores 4 --machine q35 --bios ovmf \
 	--efidisk0 local-lvm:1,efitype=4m,pre-enrolled-keys=0 --scsihw virtio-scsi-single \
 	--net0 "virtio=$mac,bridge=vmbr1" --serial0 socket --scsi1 local-lvm:20,discard=on \
 	--ide2 "local:iso/$(basename "$iso"),media=cdrom" --boot "order=ide2;scsi1" >/dev/null
