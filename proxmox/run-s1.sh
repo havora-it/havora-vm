@@ -7,7 +7,9 @@
 # <eingabe>, Prüfungen, danach VM löschen (--keep: behalten).
 #
 # Aufruf: run-s1.sh <eingabe-verzeichnis> [--keep | --stop-after-s10]
-# <eingabe>: *.deb, havora.yaml, secrets.yaml, sut-prepare.sh, mssntp.py
+# <eingabe>: *.deb, havora.yaml, secrets.yaml, sut-prepare.sh, mssntp.py,
+#   crowdsec-checks.sh, aus freehold-crowdsec/upstream: apt-source.sh als
+#   crowdsec-apt-source.sh und crowdsec-packagecloud.asc
 #   (BASE=bashclub-os: zusätzlich bashclub-os-sut.sh)
 # BASE=bashclub-os: Testserver aus der bashclub-OS-ISO statt aus der Vorlage
 # (Root auf ZFS, rpool vom Installer, OS-Updates über bashclub-updates)
@@ -23,6 +25,7 @@ infra=10.91.0.20
 failed=0
 # Je Test-VM eigene Dateien, falls ein zweiter Lauf parallel läuft
 out=/tmp/e2e-$vmid
+: >"$out-messung.txt"
 
 ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
 # Jeder Aufruf höchstens 15 min (Image-Download, Provisionierung)
@@ -45,6 +48,14 @@ wait_sut() {
 	return 1
 }
 wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M hv-identity@ is-active -q samba-dc.service; do sleep 5; done'"; }
+# Prüfung von havora-crowdsec; Zeilen mit MESSUNG zeigen Messwerte
+cs() {
+	sut "sh /root/crowdsec-checks.sh $*" >"$out-cs.txt" 2>&1
+	rc=$?
+	grep '^MESSUNG ' "$out-cs.txt" | sed 's/^MESSUNG //' >>"$out-messung.txt"
+	grep -v '^MESSUNG ' "$out-cs.txt"
+	return $rc
+}
 
 base=${BASE:-debian}
 if [ "$base" = bashclub-os ]; then
@@ -67,12 +78,17 @@ wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
 thp=$(infra "sudo tang-show-keys" | head -1)
 scp $ssh_opts -q "$input/mssntp.py" "debian@$infra:/tmp/mssntp.py"
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
-scp $ssh_opts -q "$input"/*.deb "$input/havora.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" "root@$ip:/root/"
+scp $ssh_opts -q "$input"/*.deb "$input/havora.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" \
+	"$input/crowdsec-checks.sh" "$input/crowdsec-apt-source.sh" "$input/crowdsec-packagecloud.asc" "root@$ip:/root/"
 check "Installer-Ersatz (Pool, Tang, Test-Registry)" sut "sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
 check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb"
 # Ohne Grundlage sind alle weiteren Prüfungen wertlos
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 sut "sed -i 's/__TANG_THP__/$thp/' /root/havora.yaml && install -m 0600 /root/havora.yaml /root/secrets.yaml /var/lib/havora/"
+# Testliste für crowdsec.blocklists (e2e): importiert werden nur 203.0.113.7
+# und 198.51.100.0/24; reservierte Netze, WireGuard-Peer, internes Netz und
+# crowdsec.allowlist verwirft der Importer
+sut "printf '%s\\n' '# E2E-Testliste' 203.0.113.7 198.51.100.0/24 10.0.0.0/8 127.0.0.1 10.77.0.10 10.91.0.20 192.0.2.200 > /var/lib/havora/e2e-blocklist.txt"
 
 echo "== S1: Installation aus Antwortdatei"
 check "havora validate" sut "havora validate"
@@ -88,6 +104,30 @@ if [ "$base" = bashclub-os ]; then
 	# empfiehlt wireguard-modules; ZBM startete sonst den -rt-Kernel)
 	check "Reboot-Guard: jeder Kernel mit ZFS" sut "bashclub-be check-reboot"
 fi
+
+echo "== S1: CrowdSec (havora-crowdsec, ADR 0023)"
+check "CrowdSec: Engine, Bouncer, sync und Import-Timer aktiv" cs dienste
+check "CrowdSec: LAPI und Metriken nur auf 127.0.0.1" cs lapi-lokal
+check "CrowdSec: LAPI von außen nicht erreichbar" infra "! timeout 5 bash -c '</dev/tcp/$ip/8180'"
+check "CrowdSec: CAPI aus" cs capi-aus
+check "CrowdSec: Tabellen ip crowdsec, ip6 crowdsec6 neben inet host" cs tabellen
+check "CrowdSec: genau ein Bouncer, Abruf < 2 min" cs bouncer
+check "CrowdSec: Spamhaus DROP v4/v6 importiert, im nft-Set" cs spamhaus
+check "CrowdSec: erneuter Import ohne doppelte Decisions" cs doppelte
+check "CrowdSec: Testliste ohne reservierte Netze und Allowlist" cs e2e-liste
+check "CrowdSec: Allowlist weist Decisions ab (WireGuard, intern, crowdsec.allowlist)" cs allowlist
+check "CrowdSec: reload havora-firewall lässt die Sets stehen" cs firewall-reload
+check "CrowdSec: Fehlanmeldungen aus internem Netz sperren nicht" sh -c "
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do ssh $ssh_opts debian@$infra \"ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 e2e-intern\$i@$ip true\" 2>/dev/null; done
+	sleep 5; ssh $ssh_opts root@$ip 'sh /root/crowdsec-checks.sh nicht-gesperrt 10.91.0.20'"
+cs angreifer >/dev/null 2>&1 || echo "       (Angreifer-Namespace: Aufbau gescheitert)"
+cs bruteforce 192.0.2.7 >/dev/null 2>&1
+check "CrowdSec: SSH-Bruteforce (192.0.2.7) wird gesperrt, nft verwirft" cs gesperrt 192.0.2.7
+cs bruteforce 192.0.2.200 >/dev/null 2>&1
+check "CrowdSec: SSH-Bruteforce aus crowdsec.allowlist (192.0.2.200) nicht gesperrt" cs nicht-gesperrt 192.0.2.200 ping
+check "CrowdSec: Testaufbau entfernt, inet host wiederhergestellt" cs angreifer-weg
+check "CrowdSec: Status grün mit Namensnennung" cs status
+check "Idempotenz nach CrowdSec-Prüfungen: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== S10: DC vom Client"
 check "DNS SRV" infra "dig +short @$ip _ldap._tcp.ad.e2e.example.org SRV | grep -q 'dc.ad.e2e.example.org'"
@@ -114,6 +154,7 @@ check "rpool/hv entsperrt" sut "test \$(zfs get -H -o value keystatus rpool/hv) 
 check "DC healthy nach Neustart" wait_dc
 check "Status nach Neustart grün" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[23] '"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
+check "CrowdSec nach Neustart: aktiv, Decisions erhalten" cs neustart
 
 echo "== S1: Gegenprobe ohne Tang"
 infra "sudo systemctl stop tangd.socket"
@@ -122,13 +163,19 @@ check "Testserver wieder erreichbar" wait_sut
 check "rpool/hv bleibt gesperrt" sut "test \$(zfs get -H -o value keystatus rpool/hv) = unavailable"
 check "Kein Dienst-Manager von hv-identity" sut "! systemctl is-active -q user@\$(id -u hv-identity).service"
 check "Status meldet gesperrte Daten" sut "/usr/lib/check_mk_agent/local/havora | grep -q '^2 \"Havora Daten\"'"
+check "CrowdSec läuft nicht ohne Daten" cs gesperrte-daten
 infra "sudo systemctl start tangd.socket"
 check "Nach Tang-Start entsperrt (≤ 60 s)" sut "timeout 60 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
 check "DC healthy nach Wiederanlauf" wait_dc 300
+check "CrowdSec nach dem Entsperren gestartet" sut "timeout 120 sh -c 'until sh /root/crowdsec-checks.sh dienste; do sleep 5; done'"
 
 if [ "$keep" != --keep ]; then
 	qm stop "$vmid" >/dev/null 2>&1; qm destroy "$vmid" --purge >/dev/null
 	echo "== VM $vmid gelöscht"
+fi
+if [ -s "$out-messung.txt" ]; then
+	echo "== Messwerte"
+	sed 's/^/       /' "$out-messung.txt"
 fi
 echo "== Ergebnis: $failed Fehler"
 [ "$failed" -eq 0 ]

@@ -32,3 +32,9 @@ users:
   - {username: admin.test, given_name: Admin, surname: Test, admin: true}
 modules: {optional: []}
 backup: {zsync: {enabled: false}}
+crowdsec:
+  # 192.0.2.200: Gegenprobe im Angreifer-Namespace (crowdsec-checks.sh)
+  allowlist: [192.0.2.200]
+  blocklists:
+    # Liste legt run-s1.sh an; nur 203.0.113.7 und 198.51.100.0/24 sind verwertbar
+    - {name: e2e, url: "file:///var/lib/havora/e2e-blocklist.txt", interval: 1h, duration: 4h}
