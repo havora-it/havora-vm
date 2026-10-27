@@ -2,7 +2,7 @@
 # Auf dem frischen Testserver als root: das, was später der Installer
 # (havora-iso) erledigt, plus Testeinstellungen. Debian-Vorlage: Pool rpool
 # auf <platte>; bashclub OS: rpool (Root auf ZFS) gibt es schon, nur
-# rpool/fo kommt dazu.
+# rpool/hv kommt dazu.
 #
 # Aufruf: sut-prepare.sh <platte> <tang-url> <tang-thp> <registry-ip>
 set -eu
@@ -18,7 +18,7 @@ DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y
 # Pool und Datasets wie im Produkt (ADR 0005, repos.md); nie über einen
 # vorhandenen Pool (bashclub OS: <platte> ist die Systemplatte)
 if zpool list rpool >/dev/null 2>&1; then
-	echo "rpool vorhanden (bashclub OS), nur rpool/fo"
+	echo "rpool vorhanden (bashclub OS), nur rpool/hv"
 else
 	zpool create -f -o ashift=12 -O compression=lz4 -O xattr=sa -O acltype=posixacl \
 		-O dnodesize=auto -O atime=off -O mountpoint=none rpool "$disk"
@@ -30,14 +30,14 @@ fi
 	key=$(mktemp)
 	openssl rand -hex 32 >"$key"
 	zfs create -o encryption=aes-256-gcm -o keyformat=hex -o keylocation=prompt \
-		-o mountpoint=/srv/fo rpool/fo <"$key"
+		-o mountpoint=/srv/hv rpool/hv <"$key"
 	mkdir -p /etc/havora
 	clevis encrypt sss "{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"$tang_url\",\"thp\":\"$tang_thp\"}]}}" \
 		<"$key" >/etc/havora/key.jwe
 	# Hinterlegung des Rohschlüssels: im Test nur auf dem Server selbst
 	mv "$key" /root/e2e-rohschluessel.hex
 )
-zfs create -o mountpoint=/var/lib/havora rpool/fo/havora
+zfs create -o mountpoint=/var/lib/havora rpool/hv/havora
 chmod 0700 /var/lib/havora
 
 # Nur Test: eigene Registry statt registry.havora-it.de
@@ -49,4 +49,4 @@ cat >/etc/containers/registries.conf.d/99-e2e.conf <<C
 location = "registry.havora-it.de"
 insecure = true
 C
-echo "vorbereitet: rpool/fo (Tang $tang_url), /var/lib/havora, Test-Registry $registry_ip"
+echo "vorbereitet: rpool/hv (Tang $tang_url), /var/lib/havora, Test-Registry $registry_ip"

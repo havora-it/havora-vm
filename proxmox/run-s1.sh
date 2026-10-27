@@ -40,7 +40,7 @@ wait_sut() {
 	for _ in $(seq 60); do sut true 2>/dev/null && return 0; sleep 5; done
 	return 1
 }
-wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M fo-identity@ is-active -q samba-dc.service; do sleep 5; done'"; }
+wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M hv-identity@ is-active -q samba-dc.service; do sleep 5; done'"; }
 
 base=${BASE:-debian}
 if [ "$base" = bashclub-os ]; then
@@ -106,7 +106,7 @@ if [ "$base" = bashclub-os ]; then
 	# Pakete seit dem Start: der Neustart war ein Probe-Boot
 	check "Probe-Boot nach der Installation bestätigt" sut "grep -q 'Probe-Boot: rpool/ROOT/debian' /var/lib/bashclub-be/last-prepare && systemctl is-active -q bashclub-be-confirm.service && test \$(zpool get -H -o value bootfs rpool) = rpool/ROOT/debian"
 fi
-check "rpool/fo entsperrt" sut "test \$(zfs get -H -o value keystatus rpool/fo) = available"
+check "rpool/hv entsperrt" sut "test \$(zfs get -H -o value keystatus rpool/hv) = available"
 check "DC healthy nach Neustart" wait_dc
 check "Status nach Neustart grün" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[23] '"
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
@@ -115,11 +115,11 @@ echo "== S1: Gegenprobe ohne Tang"
 infra "sudo systemctl stop tangd.socket"
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
-check "rpool/fo bleibt gesperrt" sut "test \$(zfs get -H -o value keystatus rpool/fo) = unavailable"
-check "Kein Dienst-Manager von fo-identity" sut "! systemctl is-active -q user@\$(id -u fo-identity).service"
+check "rpool/hv bleibt gesperrt" sut "test \$(zfs get -H -o value keystatus rpool/hv) = unavailable"
+check "Kein Dienst-Manager von hv-identity" sut "! systemctl is-active -q user@\$(id -u hv-identity).service"
 check "Status meldet gesperrte Daten" sut "/usr/lib/check_mk_agent/local/havora | grep -q '^2 \"Havora Daten\"'"
 infra "sudo systemctl start tangd.socket"
-check "Nach Tang-Start entsperrt (≤ 60 s)" sut "timeout 60 sh -c 'until test \$(zfs get -H -o value keystatus rpool/fo) = available; do sleep 3; done'"
+check "Nach Tang-Start entsperrt (≤ 60 s)" sut "timeout 60 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
 check "DC healthy nach Wiederanlauf" wait_dc 300
 
 if [ "$keep" != --keep ]; then
