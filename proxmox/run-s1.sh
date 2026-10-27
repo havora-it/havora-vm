@@ -11,14 +11,18 @@
 #   (BASE=bashclub-os: zusätzlich bashclub-os-sut.sh)
 # BASE=bashclub-os: Testserver aus der bashclub-OS-ISO statt aus der Vorlage
 # (Root auf ZFS, rpool vom Installer, OS-Updates über bashclub-updates)
+# VMID, IP, MAC: andere Test-VM, z. B. wenn parallel ein zweiter Lauf läuft
 set -u
 input=$1
 keep=${2:-}
 template=${TEMPLATE:-9201}
-vmid=9210
-ip=10.91.0.110
+vmid=${VMID:-9210}
+ip=${IP:-10.91.0.110}
+mac=${MAC:-52:54:00:91:01:10}
 infra=10.91.0.20
 failed=0
+# Je Test-VM eigene Dateien, falls ein zweiter Lauf parallel läuft
+out=/tmp/e2e-$vmid
 
 ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
 # Jeder Aufruf höchstens 15 min (Image-Download, Provisionierung)
@@ -27,11 +31,11 @@ infra() { timeout 900 ssh $ssh_opts "debian@$infra" "$@"; }
 check() {
 	name=$1
 	shift
-	if "$@" >/tmp/e2e-check.out 2>&1; then
+	if "$@" >"$out-check.txt" 2>&1; then
 		echo "OK     $name"
 	else
 		echo "FEHLER $name"
-		sed 's/^/       /' /tmp/e2e-check.out | tail -5
+		sed 's/^/       /' "$out-check.txt" | tail -5
 		failed=$((failed + 1))
 	fi
 }
@@ -45,7 +49,7 @@ wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M hv-identity@
 base=${BASE:-debian}
 if [ "$base" = bashclub-os ]; then
 	echo "== VM $vmid mit bashclub OS aus der ISO"
-	sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" 52:54:00:91:01:10 || { echo "Installation gescheitert"; exit 1; }
+	sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
 else
 	echo "== VM $vmid aus Vorlage $template"
 	# Rest eines früheren Laufs (--keep): erst stoppen, sonst scheitert destroy
