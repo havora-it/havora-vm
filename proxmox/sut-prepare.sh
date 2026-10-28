@@ -15,6 +15,14 @@ registry_ip=$4
 cloud-init status --wait >/dev/null 2>&1 || true
 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y clevis >/dev/null
 
+# Paketquelle für crowdsec und den Bouncer (bis zum Spiegel in
+# apt.havora-it.de) und debconf crowdsec/capi=false, wie später der
+# Installer; Skript und Schlüssel aus freehold-crowdsec/upstream
+if [ -f /root/crowdsec-apt-source.sh ]; then
+	sh /root/crowdsec-apt-source.sh /root/crowdsec-packagecloud.asc
+	apt-get -o DPkg::Lock::Timeout=300 update -qq
+fi
+
 # Pool und Datasets wie im Produkt (ADR 0005, repos.md); nie über einen
 # vorhandenen Pool (bashclub OS: <platte> ist die Systemplatte)
 if zpool list rpool >/dev/null 2>&1; then

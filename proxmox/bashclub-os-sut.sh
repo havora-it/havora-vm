@@ -7,12 +7,13 @@
 # Aufruf: bashclub-os-sut.sh <vmid> <ip> <mac>
 #   Zugang für root: Schlüssel /root/.ssh/id_ed25519.pub des Proxmox-Hosts
 #   ISO_URL: andere ISO (Standard: testing, latest)
+#   PORT: Port des HTTP-Servers für die Antwortdatei (Standard 8097)
 set -eu
 vmid=$1
 ip=$2
 mac=$3
 host=10.91.0.1
-port=8097
+port=${PORT:-8097}
 iso=/var/lib/vz/template/iso/bashclub-os-e2e.iso
 url=${ISO_URL:-https://repo.bashclub.org/iso/testing/bashclub-os-trixie-latest-amd64.iso}
 work=$(mktemp -d /var/tmp/bashclub-os-sut.XXXXXX)
