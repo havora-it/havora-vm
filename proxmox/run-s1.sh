@@ -14,6 +14,9 @@
 # BASE=bashclub-os: Testserver aus der bashclub-OS-ISO statt aus der Vorlage
 # (Root auf ZFS, rpool vom Installer, OS-Updates über bashclub-updates)
 # VMID, IP, MAC: andere Test-VM, z. B. wenn parallel ein zweiter Lauf läuft
+# ALT=<verzeichnis mit *.deb>: Umstieg prüfen. Erst den alten Stand
+# installieren, anwenden und einen AD-Nutzer anlegen, dann auf <eingabe>
+# aktualisieren; der DC muss mit denselben Daten weiterlaufen.
 set -u
 input=$1
 keep=${2:-}
@@ -22,6 +25,7 @@ vmid=${VMID:-9210}
 ip=${IP:-10.91.0.110}
 mac=${MAC:-52:54:00:91:01:10}
 infra=10.91.0.20
+alt=${ALT:-}
 failed=0
 # Je Test-VM eigene Dateien, falls ein zweiter Lauf parallel läuft
 out=/tmp/e2e-$vmid
@@ -47,7 +51,14 @@ wait_sut() {
 	for _ in $(seq 60); do sut true 2>/dev/null && return 0; sleep 5; done
 	return 1
 }
-wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M hv-identity@ is-active -q samba-dc.service; do sleep 5; done'"; }
+# wait_dc [sekunden] [unit]: bis der DC aktiv ist (Notify=healthy: erst gesund)
+wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M hv-identity@ is-active -q ${2:-havora-identity-samba.service}; do sleep 5; done'"; }
+# Namen aller Container von hv-identity, sortiert, durch Leerzeichen getrennt
+# shellcheck disable=SC2016 # $(id …) wertet erst der Testserver aus
+identity_containers() { sut 'runuser -u hv-identity -- env XDG_RUNTIME_DIR=/run/user/$(id -u hv-identity) podman ps -a --format "{{.Names}}" | sort | xargs'; }
+# Genau ein Container: der DC unter dem Namen nach dem Schema (die
+# Provisionierung läuft mit --rm und verschwindet)
+only_new_dc() { [ "$(identity_containers)" = havora-identity-samba ]; }
 # Prüfung von havora-crowdsec; Zeilen mit MESSUNG zeigen Messwerte
 cs() {
 	sut "sh /root/crowdsec-checks.sh $*" >"$out-cs.txt" 2>&1
@@ -81,10 +92,24 @@ disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 scp $ssh_opts -q "$input"/*.deb "$input/havora.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" \
 	"$input/crowdsec-checks.sh" "$input/crowdsec-apt-source.sh" "$input/crowdsec-packagecloud.asc" "root@$ip:/root/"
 check "Installer-Ersatz (Pool, Tang, Test-Registry)" sut "sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+sut "sed -i 's/__TANG_THP__/$thp/' /root/havora.yaml && install -m 0600 /root/havora.yaml /root/secrets.yaml /var/lib/havora/"
+if [ -n "$alt" ]; then
+	echo "== Umstieg: alter Stand aus $alt"
+	sut "mkdir -p /root/alt"
+	scp $ssh_opts -q "$alt"/*.deb "root@$ip:/root/alt/"
+	check "Alter Stand: Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/alt/*.deb"
+	check "Alter Stand: havora apply" sut "havora apply"
+	check "Alter Stand: DC healthy (samba-dc)" wait_dc 300 samba-dc.service
+	check "Alter Stand: AD-Nutzer e2e-umstieg anlegen" sut "samba-tool user add e2e-umstieg --random-password >/dev/null && samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' >/root/e2e-umstieg.guid && test -s /root/e2e-umstieg.guid"
+	[ "$failed" -eq 0 ] || { echo "== Abbruch: alter Stand gescheitert ($failed Fehler)"; exit 1; }
+fi
 check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb"
 # Ohne Grundlage sind alle weiteren Prüfungen wertlos
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
-sut "sed -i 's/__TANG_THP__/$thp/' /root/havora.yaml && install -m 0600 /root/havora.yaml /root/secrets.yaml /var/lib/havora/"
+if [ -n "$alt" ]; then
+	check "Umstieg: vor apply läuft der alte DC, Wrapper findet ihn" sut "systemctl --user -M hv-identity@ is-active -q samba-dc.service && samba-tool user show e2e-umstieg >/dev/null"
+	check "Umstieg: apply -n zeigt den Wechsel" sut "havora apply -n >/tmp/umstieg.txt; grep -q 'samba-dc.container: entfernen' /tmp/umstieg.txt && grep -q 'havora-identity-samba.container: neu' /tmp/umstieg.txt"
+fi
 # Testliste für crowdsec.blocklists (e2e): importiert werden nur 203.0.113.7
 # und 198.51.100.0/24; reservierte Netze, WireGuard-Peer, internes Netz und
 # crowdsec.allowlist verwirft der Importer
@@ -95,6 +120,16 @@ check "havora validate" sut "havora validate"
 check "havora apply (Exit-Code 0)" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "Status: nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
+check "Namensschema: einziger Container von hv-identity ist havora-identity-samba" only_new_dc
+# Spalten: DIENST KOMPONENTE NUTZER ZUSTAND HEALTH IMAGE VERSION PORTS
+check "havora status: identity samba active/running healthy havora-identity/samba" sut "havora status >/tmp/status.txt && awk '\$1 == \"identity\" && \$2 == \"samba\" && \$4 == \"active/running\" && \$5 == \"healthy\" && \$6 == \"registry.havora-it.de/havora-identity/samba:4.24\"' /tmp/status.txt | grep -q ."
+sut "cat /tmp/status.txt" >"$out-status.txt" 2>&1
+check "havora logs identity-samba: Container und Dienste-Manager" sut "havora logs identity-samba -n 500 >/tmp/logs.txt && grep -q 'havora-identity-samba.service' /tmp/logs.txt && grep -v ' systemd\[' /tmp/logs.txt | grep -q ."
+check "samba-tool (Wrapper) domain info" sut "samba-tool domain info 127.0.0.1 | grep -qi 'ad.e2e.example.org'"
+if [ -n "$alt" ]; then
+	check "Umstieg: alte Quadlets und Units weg (samba-dc, samba-provision)" sut "! ls /etc/containers/systemd/users/\$(id -u hv-identity)/ | grep -v '^havora-identity-samba' && ! systemctl --user -M hv-identity@ cat samba-dc.service >/dev/null 2>&1"
+	check "Umstieg: AD-Nutzer e2e-umstieg mit derselben objectGUID" sut "samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' | cmp - /root/e2e-umstieg.guid"
+fi
 
 if [ "$base" = bashclub-os ]; then
 	echo "== S1: OS-Updates über bashclub OS"
