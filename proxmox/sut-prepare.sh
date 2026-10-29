@@ -13,13 +13,15 @@ registry_ip=$4
 
 # Frische VM: cloud-init und apt-daily können dpkg noch sperren
 cloud-init status --wait >/dev/null 2>&1 || true
-DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y clevis >/dev/null
+# tcpdump: DNS-Mitschnitt (crowdsec-checks.sh), unattended-upgrades wie
+# auf bashclub OS
+DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y clevis tcpdump unattended-upgrades >/dev/null
 
-# Paketquelle für crowdsec und den Bouncer (bis zum Spiegel in
-# apt.havora-it.de) und debconf crowdsec/capi=false, wie später der
-# Installer; Skript und Schlüssel aus freehold-crowdsec/upstream
+# Paketquelle für crowdsec und den Bouncer (Spiegel von Spille IT, Kanal aus
+# CROWDSEC_APT_URI, Vorgabe stable) und debconf crowdsec/capi=false, wie
+# später der Installer; Skript und Schlüssel aus freehold-crowdsec
 if [ -f /root/crowdsec-apt-source.sh ]; then
-	sh /root/crowdsec-apt-source.sh /root/crowdsec-packagecloud.asc
+	sh /root/crowdsec-apt-source.sh /root/havora-thirdparty.asc
 	apt-get -o DPkg::Lock::Timeout=300 update -qq
 fi
 

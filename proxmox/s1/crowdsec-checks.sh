@@ -3,6 +3,8 @@
 # run-s1.sh: crowdsec-checks.sh <prüfung> [argumente]. Exit-Code 0 = OK.
 # Messwerte gehen mit "MESSUNG" nach stdout (run-s1.sh zeigt sie an).
 set -eu
+# apt-cache und Co. übersetzen ihre Ausgabe
+export LC_ALL=C
 cmd=$1
 shift
 
@@ -196,6 +198,67 @@ neustart)
 	systemctl is-active -q crowdsec.service crowdsec-firewall-bouncer.service havora-crowdsec-sync.service
 	test "$(active havora-list:spamhaus-drop:)" -gt 1000
 	wait_for 40 sh -c "nft list set ip crowdsec crowdsec-blacklists-cscli-import | grep -q 203.0.113.7"
+	;;
+spiegel)
+	# Kandidat und installierte Version kommen aus dem Spiegel (Pinning 990)
+	apt-cache policy crowdsec crowdsec-firewall-bouncer-nftables
+	apt-cache policy crowdsec | grep -A1 '^ \*\*\*' | grep -q 'havora/thirdparty' ||
+		apt-cache policy crowdsec | grep -q '990 https://repo.bashclub.org/havora/thirdparty'
+	test -f /etc/apt/apt.conf.d/51havora-thirdparty
+	;;
+vorversionen)
+	# Vorletzte Version von crowdsec im Spiegel, für apt-get install
+	# paket=version. Den Bouncer nicht: havora-crowdsec verlangt die
+	# neueste Version (>= 0.0.36), das Update läuft auf demselben Weg
+	apt-get -o DPkg::Lock::Timeout=300 update -qq
+	v=$(apt-cache madison crowdsec | awk -F'|' '/havora\/thirdparty/ { gsub(/ /, "", $2); print $2 }' | sed -n 2p)
+	test -n "$v" || { echo "keine Vorversion von crowdsec im Spiegel" >&2; exit 1; }
+	printf 'crowdsec=%s ' "$v"
+	;;
+update-gemeldet)
+	out=$(/usr/lib/check_mk_agent/local/havora-crowdsec)
+	echo "MESSUNG vor dem Update: $out"
+	echo "$out" | grep -q "Update bereit: crowdsec "
+	;;
+update)
+	before=$(dpkg-query -W -f '${Package}=${Version} ' crowdsec crowdsec-firewall-bouncer-nftables)
+	apt-get -o DPkg::Lock::Timeout=300 update -qq
+	unattended-upgrade --dry-run -v 2>&1 | grep -E "Allowed origins|Checking: crowdsec" | head -5
+	unattended-upgrade -v >/tmp/uu.log 2>&1 || { tail -30 /tmp/uu.log; exit 1; }
+	after=$(dpkg-query -W -f '${Package}=${Version} ' crowdsec crowdsec-firewall-bouncer-nftables)
+	echo "MESSUNG Update per unattended-upgrades: $before→ $after"
+	for p in crowdsec crowdsec-firewall-bouncer-nftables; do
+		inst=$(dpkg-query -W -f '${Version}' "$p")
+		cand=$(apt-cache policy "$p" | awk '/Candidate:/ { print $2 }')
+		test "$inst" = "$cand" || { echo "$p: $inst statt $cand"; exit 1; }
+	done
+	test "$before" != "$after"
+	;;
+vor-update)
+	printf '%s %s %s\n' "$(active havora-list:spamhaus-drop:)" "$(set_count 'ip crowdsec' blacklists)" \
+		"$(set_count 'ip6 crowdsec6' blacklists)" >/root/vor-update.txt
+	echo "MESSUNG vor dem Update (Decisions spamhaus-drop, Elemente v4, v6): $(cat /root/vor-update.txt)"
+	;;
+nach-update)
+	# Der Bouncer muss nach dem Update von selbst wieder laufen (prerm
+	# stoppt crowdsec und damit den Bouncer, postinst startet nur crowdsec)
+	wait_for 60 systemctl is-active -q crowdsec.service crowdsec-firewall-bouncer.service
+	read -r decisions v4 v6 </root/vor-update.txt
+	test "$(active havora-list:spamhaus-drop:)" -eq "$decisions"
+	wait_for 60 sh -c "test \$(sh $0 set-count 'ip crowdsec') -ge $((v4 - 5)) && test \$(sh $0 set-count 'ip6 crowdsec6') -ge $((v6 - 5))"
+	echo "MESSUNG nach dem Update: $(active havora-list:spamhaus-drop:) $(set_count 'ip crowdsec' blacklists) $(set_count 'ip6 crowdsec6' blacklists); $(/usr/lib/check_mk_agent/local/havora-crowdsec | cut -c1-160)"
+	;;
+mitschnitt-start)
+	setsid nohup tcpdump -i any -nn -l -s0 port 53 >/root/dns.log 2>/dev/null </dev/null &
+	sleep 1
+	;;
+mitschnitt)
+	# Hub und Datendateien von CrowdSec sind erlaubt, die Central API
+	# (crowdsec.central_api: false) nicht
+	names=$(grep -oE '[A-Za-z0-9.-]*crowdsec\.net' /root/dns.log | tr '[:upper:]' '[:lower:]' | sort | uniq -c | tr '\n' ' ')
+	echo "MESSUNG DNS-Anfragen *.crowdsec.net seit der Installation: ${names:-keine}"
+	test -s /root/dns.log
+	! grep -qiE '(^|[ .])(api|papi\.api)\.crowdsec\.net' /root/dns.log
 	;;
 gesperrte-daten)
 	! systemctl is-active -q crowdsec.service
