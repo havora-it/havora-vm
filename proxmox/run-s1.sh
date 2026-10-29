@@ -57,6 +57,41 @@ wait_sut() {
 	for _ in $(seq 60); do sut true 2>/dev/null && return 0; sleep 5; done
 	return 1
 }
+# Bis bashclub-be confirm fertig ist (active = bestätigt bzw. nichts zu tun,
+# failed = Rückfall). SSH ist vor multi-user.target erreichbar, die
+# Bestätigung läuft erst danach und wartet bis zu 300 s auf ihre Prüfungen
+wait_confirm() { sut "timeout 400 sh -c 'until s=\$(systemctl show -P ActiveState bashclub-be-confirm.service); [ \"\$s\" = active ] || [ \"\$s\" = failed ]; do sleep 3; done'"; }
+# Bestätigter Probe-Boot: rpool/ROOT/debian läuft und ist bootfs, kein Rückfall
+probe_confirmed() { wait_confirm && sut "grep -q 'Probe-Boot: rpool/ROOT/debian' /var/lib/bashclub-be/last-prepare && systemctl is-active -q bashclub-be-confirm.service && test \$(findmnt -no SOURCE /) = rpool/ROOT/debian && test \$(zpool get -H -o value bootfs rpool) = rpool/ROOT/debian && test ! -s /var/lib/bashclub-be/probe-failed"; }
+# Tang für den Testserver stumm schalten (Pakete verwerfen, auch über den
+# nächsten Neustart: wie ein ausgefallener Tang hinter WireGuard; ein
+# gestoppter tangd wiese sofort ab) bzw. wieder freigeben. Nur auf dem
+# Testserver, parallele Läufe nutzen denselben Tang
+tang_silent() {
+	sut "cat >/etc/e2e-tang-silent.nft" <<N
+table inet e2e_tang {
+	chain out {
+		type filter hook output priority -50; policy accept;
+		ip daddr $infra tcp dport 80 drop
+	}
+}
+N
+	sut "cat >/etc/systemd/system/e2e-tang-silent.service" <<'U'
+[Unit]
+Description=E2E: Tang stumm (Pakete verwerfen)
+DefaultDependencies=no
+Before=havora-unlock.service network-pre.target
+Wants=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/e2e-tang-silent.nft
+[Install]
+WantedBy=sysinit.target
+U
+	sut "systemctl daemon-reload && systemctl enable -q e2e-tang-silent.service"
+}
+tang_back() { sut "systemctl disable -q e2e-tang-silent.service; nft delete table inet e2e_tang; rm -f /etc/systemd/system/e2e-tang-silent.service /etc/e2e-tang-silent.nft; systemctl daemon-reload"; }
 # wait_dc [sekunden] [unit]: bis der DC aktiv ist (Notify=healthy: erst gesund)
 wait_dc() { sut "timeout ${1:-240} sh -c 'until systemctl --user -M hv-identity@ is-active -q ${2:-havora-identity-samba.service}; do sleep 5; done'"; }
 # Namen aller Container von hv-identity, sortiert, durch Leerzeichen getrennt
@@ -218,7 +253,7 @@ sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
 if [ "$base" = bashclub-os ]; then
 	# Pakete seit dem Start: der Neustart war ein Probe-Boot
-	check "Probe-Boot nach der Installation bestätigt" sut "grep -q 'Probe-Boot: rpool/ROOT/debian' /var/lib/bashclub-be/last-prepare && systemctl is-active -q bashclub-be-confirm.service && test \$(zpool get -H -o value bootfs rpool) = rpool/ROOT/debian"
+	check "Probe-Boot nach der Installation bestätigt" probe_confirmed
 fi
 check "rpool/hv entsperrt" sut "test \$(zfs get -H -o value keystatus rpool/hv) = available"
 check "DC healthy nach Neustart" wait_dc
@@ -226,15 +261,22 @@ check "Status nach Neustart grün" sut "! /usr/lib/check_mk_agent/local/havora |
 check "apply -n nach Neustart leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 check "CrowdSec nach Neustart: aktiv, Decisions erhalten" cs neustart
 
-echo "== S1: Gegenprobe ohne Tang"
-infra "sudo systemctl stop tangd.socket"
+echo "== S1: Gegenprobe ohne Tang (stumm)"
+tang_silent
+# bashclub OS: Änderung seit dem Start, der Neustart ist ein Probe-Boot. Das
+# Entsperren darf multi-user.target nicht bis über das Probe-Fenster
+# (Watchdog ab 120 s) aufhalten, sonst fiele das System zurück
+if [ "$base" = bashclub-os ]; then sut "bashclub-be snapshot e2e-gegenprobe" >/dev/null; fi
 sut "systemctl reboot" 2>/dev/null
 check "Testserver wieder erreichbar" wait_sut
+if [ "$base" = bashclub-os ]; then
+	check "Probe-Boot trotz stummem Tang bestätigt (Watchdog, kein Rückfall)" probe_confirmed
+fi
 check "rpool/hv bleibt gesperrt" sut "test \$(zfs get -H -o value keystatus rpool/hv) = unavailable"
 check "Kein Dienst-Manager von hv-identity" sut "! systemctl is-active -q user@\$(id -u hv-identity).service"
 check "Status meldet gesperrte Daten" sut "/usr/lib/check_mk_agent/local/havora | grep -q '^2 \"Havora Daten\"'"
 check "CrowdSec läuft nicht ohne Daten" cs gesperrte-daten
-infra "sudo systemctl start tangd.socket"
+tang_back
 check "Nach Tang-Start entsperrt (≤ 60 s)" sut "timeout 60 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
 check "DC healthy nach Wiederanlauf" wait_dc 300
 check "CrowdSec nach dem Entsperren gestartet" sut "timeout 120 sh -c 'until sh /root/crowdsec-checks.sh dienste; do sleep 5; done'"
