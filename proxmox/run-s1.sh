@@ -8,8 +8,8 @@
 #
 # Aufruf: run-s1.sh <eingabe-verzeichnis> [--keep | --stop-after-s10]
 # <eingabe>: *.deb, havora.yaml, secrets.yaml, sut-prepare.sh, mssntp.py,
-#   crowdsec-checks.sh, aus freehold-crowdsec/upstream: apt-source.sh als
-#   crowdsec-apt-source.sh und crowdsec-packagecloud.asc
+#   crowdsec-checks.sh, aus freehold-crowdsec: upstream/apt-source.sh als
+#   crowdsec-apt-source.sh und share/keyrings/havora-thirdparty.asc
 #   (BASE=bashclub-os: zusätzlich bashclub-os-sut.sh)
 # BASE=bashclub-os: Testserver aus der bashclub-OS-ISO statt aus der Vorlage
 # (Root auf ZFS, rpool vom Installer, OS-Updates über bashclub-updates)
@@ -17,6 +17,10 @@
 # ALT=<verzeichnis mit *.deb>: Umstieg prüfen. Erst den alten Stand
 # installieren, anwenden und einen AD-Nutzer anlegen, dann auf <eingabe>
 # aktualisieren; der DC muss mit denselben Daten weiterlaufen.
+# CROWDSEC_APT_URI: Kanal des Spiegels (Vorgabe stable; Pipeline: testing)
+# CROWDSEC_UPGRADE_FROM=previous: erst die Vorversion von crowdsec und dem
+#   Bouncer aus dem Spiegel, nach den CrowdSec-Prüfungen Update per
+#   unattended-upgrades und dieselben Prüfungen noch einmal
 set -u
 input=$1
 keep=${2:-}
@@ -27,6 +31,8 @@ mac=${MAC:-52:54:00:91:01:10}
 infra=10.91.0.20
 alt=${ALT:-}
 failed=0
+apt_uri=${CROWDSEC_APT_URI:-}
+upgrade_from=${CROWDSEC_UPGRADE_FROM:-}
 # Je Test-VM eigene Dateien, falls ein zweiter Lauf parallel läuft
 out=/tmp/e2e-$vmid
 : >"$out-messung.txt"
@@ -90,22 +96,36 @@ thp=$(infra "sudo tang-show-keys" | head -1)
 scp $ssh_opts -q "$input/mssntp.py" "debian@$infra:/tmp/mssntp.py"
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 scp $ssh_opts -q "$input"/*.deb "$input/havora.yaml" "$input/secrets.yaml" "$input/sut-prepare.sh" \
-	"$input/crowdsec-checks.sh" "$input/crowdsec-apt-source.sh" "$input/crowdsec-packagecloud.asc" "root@$ip:/root/"
-check "Installer-Ersatz (Pool, Tang, Test-Registry)" sut "sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+	"$input/crowdsec-checks.sh" "$input/crowdsec-apt-source.sh" "$input/havora-thirdparty.asc" "root@$ip:/root/"
+check "Installer-Ersatz (Pool, Tang, Test-Registry)" sut "CROWDSEC_APT_URI='$apt_uri' sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+# DNS-Mitschnitt ab hier: Central API darf nie gefragt werden
+sut "sh /root/crowdsec-checks.sh mitschnitt-start"
+pinned=""
+if [ "$upgrade_from" = previous ]; then
+	pinned=$(sut "sh /root/crowdsec-checks.sh vorversionen")
+	echo "       Vorversionen: $pinned"
+fi
 sut "sed -i 's/__TANG_THP__/$thp/' /root/havora.yaml && install -m 0600 /root/havora.yaml /root/secrets.yaml /var/lib/havora/"
 if [ -n "$alt" ]; then
 	echo "== Umstieg: alter Stand aus $alt"
 	sut "mkdir -p /root/alt"
 	scp $ssh_opts -q "$alt"/*.deb "root@$ip:/root/alt/"
-	check "Alter Stand: Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/alt/*.deb"
+	# $pinned schon hier: crowdsec kommt mit dem alten Stand zuerst auf den Server
+	check "Alter Stand: Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/alt/*.deb $pinned"
 	check "Alter Stand: havora apply" sut "havora apply"
 	check "Alter Stand: DC healthy (samba-dc)" wait_dc 300 samba-dc.service
 	check "Alter Stand: AD-Nutzer e2e-umstieg anlegen" sut "samba-tool user add e2e-umstieg --random-password >/dev/null && samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' >/root/e2e-umstieg.guid && test -s /root/e2e-umstieg.guid"
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: alter Stand gescheitert ($failed Fehler)"; exit 1; }
 fi
-check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb"
+check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb $pinned"
 # Ohne Grundlage sind alle weiteren Prüfungen wertlos
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
+# Anderer Kanal des Spiegels auch in der Antwortdatei, sonst stellte apply
+# die Quelle auf stable zurück. Erst nach dem alten Stand, dessen Schema
+# crowdsec.apt nicht kennen muss
+if [ -n "$apt_uri" ]; then
+	sut "sed -i 's|^crowdsec:\$|crowdsec:\\n  apt: {uri: \"$apt_uri\"}|' /var/lib/havora/havora.yaml"
+fi
 if [ -n "$alt" ]; then
 	check "Umstieg: vor apply läuft der alte DC, Wrapper findet ihn" sut "systemctl --user -M hv-identity@ is-active -q samba-dc.service && samba-tool user show e2e-umstieg >/dev/null"
 	check "Umstieg: apply -n zeigt den Wechsel" sut "havora apply -n >/tmp/umstieg.txt; grep -q 'samba-dc.container: entfernen' /tmp/umstieg.txt && grep -q 'havora-identity-samba.container: neu' /tmp/umstieg.txt"
@@ -140,6 +160,19 @@ if [ "$base" = bashclub-os ]; then
 	check "Reboot-Guard: jeder Kernel mit ZFS" sut "bashclub-be check-reboot"
 fi
 
+if [ "$upgrade_from" = previous ]; then
+	# Vor den übrigen Prüfungen: Die Vorversion ist nur Ausgangspunkt, alle
+	# weiteren Prüfungen laufen mit der neuen Version (cscli 1.8.1 filtert
+	# "decisions list/delete -i" anders und trifft ganze Import-Alerts)
+	echo "== S1: CrowdSec-Update über den Spiegel"
+	check "Vor dem Update: Dienste aktiv, Spamhaus importiert" sh -c "ssh $ssh_opts root@$ip 'sh /root/crowdsec-checks.sh dienste && sh /root/crowdsec-checks.sh spamhaus && sh /root/crowdsec-checks.sh vor-update'"
+	check "Status meldet bereitstehendes Update" cs update-gemeldet
+	check "unattended-upgrades installiert das Update aus dem Spiegel" cs update
+	check "Nach dem Update: Engine und Bouncer laufen, Decisions und nft-Sets wie vorher" cs nach-update
+	check "Nach dem Update: genau ein Bouncer, Abruf < 2 min" cs bouncer
+	check "Nach dem Update: keine Erfassung aus cscli setup, apply -n leer" sut "! ls /etc/crowdsec/acquis.d/setup.*.yaml 2>/dev/null && havora apply -n | grep -qx 'Keine Änderungen.'"
+fi
+
 echo "== S1: CrowdSec (havora-crowdsec, ADR 0023)"
 check "CrowdSec: Engine, Bouncer, sync und Import-Timer aktiv" cs dienste
 check "CrowdSec: LAPI und Metriken nur auf 127.0.0.1" cs lapi-lokal
@@ -162,6 +195,8 @@ cs bruteforce 192.0.2.200 >/dev/null 2>&1
 check "CrowdSec: SSH-Bruteforce aus crowdsec.allowlist (192.0.2.200) nicht gesperrt" cs nicht-gesperrt 192.0.2.200 ping
 check "CrowdSec: Testaufbau entfernt, inet host wiederhergestellt" cs angreifer-weg
 check "CrowdSec: Status grün mit Namensnennung" cs status
+check "CrowdSec: Paketquelle ist der Spiegel (apt policy)" cs spiegel
+check "CrowdSec: keine Verbindung zur Central API (DNS-Mitschnitt)" cs mitschnitt
 check "Idempotenz nach CrowdSec-Prüfungen: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
 
 echo "== S10: DC vom Client"
