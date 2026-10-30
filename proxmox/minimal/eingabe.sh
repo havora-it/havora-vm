@@ -1,0 +1,76 @@
+#!/bin/sh
+# Eingabe für run-minimal.sh zusammenstellen (lokal, mit podman): Pakete der
+# Minimal-Ausstattung aus den Repos bauen wie die CI (dpkg-buildpackage in
+# debian:trixie), Testdateien aus den Repos dazulegen.
+#
+# Aufruf: eingabe.sh <arbeitsbereich> <ziel>
+#   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
+#     freehold-crowdsec, freehold-identity, freehold-proxy (Git-Repos);
+#     gebaut wird je REF_<REPO> (Standard origin/main)
+#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_IDENTITY, REF_PROXY: andere Stände
+#   freehold-vm (dieses Repo) im aktuellen Stand
+set -eu
+ws=$(cd "$1" && pwd)
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+proxmox=$(cd "$here/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+image=localhost/havora-debbuild:trixie
+
+# Bau-Image einmal anlegen (spart apt bei jedem Paket)
+if ! podman image exists "$image"; then
+	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 >/dev/null\n' |
+		podman build -q -t "$image" -f - "$work" >/dev/null
+fi
+
+# export_ref <repo> <ref>: Stand als Verzeichnis (git archive, ohne den
+# Checkout anzufassen)
+export_ref() {
+	d="$work/src-$1"
+	mkdir -p "$d"
+	git -C "$ws/$1" archive "$2" | tar -x -C "$d"
+	echo "$d"
+}
+build() {
+	mkdir -p "$work/deb-$1"
+	podman run --rm -v "$2:/src:ro,Z" -v "$work/deb-$1:/out:Z" "$image" sh -c '
+		set -e
+		cp -a /src /b && cd /b && dpkg-buildpackage -us -uc -b >/tmp/bau.log 2>&1 || { tail -20 /tmp/bau.log; exit 1; }
+		cp ../*.deb /out/'
+	cp "$work/deb-$1"/*.deb "$out/"
+}
+
+rm -f "$out"/*.deb
+for r in core firewall crowdsec identity proxy; do
+	case $r in
+	core) ref=${REF_CORE:-origin/main} ;;
+	firewall) ref=${REF_FIREWALL:-origin/main} ;;
+	crowdsec) ref=${REF_CROWDSEC:-origin/main} ;;
+	identity) ref=${REF_IDENTITY:-origin/main} ;;
+	proxy) ref=${REF_PROXY:-origin/main} ;;
+	esac
+	src=$(export_ref "freehold-$r" "$ref")
+	echo "freehold-$r $(git -C "$ws/freehold-$r" rev-parse --short "$ref")" >>"$out/staende.txt.neu"
+	build "$r" "$src"
+	case $r in
+	crowdsec)
+		cp "$src/upstream/apt-source.sh" "$out/crowdsec-apt-source.sh"
+		cp "$src/share/keyrings/havora-thirdparty.asc" "$out/"
+		;;
+	identity)
+		cp "$src/tests/vm/identity-e2e.py" "$src/tests/vm/smtp-sink.py" "$out/"
+		rm -rf "$out/oidctest" && cp -r "$src/tests/vm/oidctest" "$out/"
+		;;
+	proxy)
+		cp "$src/tests/vm/checks.sh" "$out/proxy-checks.sh"
+		cp "$src/tests/vm/backend.py" "$out/"
+		;;
+	esac
+done
+mv "$out/staende.txt.neu" "$out/staende.txt"
+cp "$proxmox/sut-prepare.sh" "$proxmox/bashclub-os-sut.sh" "$proxmox/s1/crowdsec-checks.sh" "$out/"
+cp "$here/havora.yaml" "$here/checks.sh" "$here/minimal-e2e.py" "$here/minimal-desec.py" "$out/"
+ls "$out"
+cat "$out/staende.txt"
