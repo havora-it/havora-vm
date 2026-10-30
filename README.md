@@ -13,6 +13,8 @@ Bis der Forgejo-Runner mit KVM und die Infra-VM (`planung/test-strategie.md`) st
 | `bashclub-os-sut.sh <vmid> <ip> <mac>` | Proxmox-Host | Testserver mit **bashclub OS** statt Vorlage: unbeaufsichtigte Installation aus der aktuellen testing-ISO (Root auf ZFS in `rpool`, ZBM, Boot Environments, `bashclub-updates`), ~5 min; von `run-s1.sh` mit `BASE=bashclub-os` |
 | `sut-prepare.sh` | Testserver | Ersatz für den Installer: Pool `rpool` auf der zweiten Platte (bei bashclub OS schon vorhanden, dann nur `rpool/hv`), `rpool/hv` verschlüsselt mit `key.jwe` (Clevis/Tang), `rpool/hv/havora` unter `/var/lib/havora`; Test-Registry in `/etc/hosts` und als `insecure` |
 | `run-s1.sh <eingabe> [--keep]` | Proxmox-Host | Szenario S1 und Teile von S10; mit `ALT=<verzeichnis>` zuerst der alte Stand (Umstieg) |
+| `minimal/eingabe.sh <arbeitsbereich> <ziel>` | lokal (podman) | Eingabe für `run-minimal.sh`: baut havora-core/-host, -firewall, -crowdsec, -identity, -proxy wie die CI (`dpkg-buildpackage` in `debian:trixie`, je `REF_<REPO>`, Standard `origin/main`) und legt die Testdateien der Repos dazu |
+| `run-minimal.sh <eingabe> [--keep]` | Proxmox-Host | Szenario **Minimal-Ausstattung**: alle Basismodule zusammen auf bashclub OS (Standard VM 9280, 10.91.0.180) |
 
 `<eingabe>` enthält die Pakete (`havora-core`, `-host`, `-firewall`, `-identity`, `-crowdsec`), `s1/havora.yaml`, `s1/secrets.yaml` (nur Platzhalter), `s1/crowdsec-checks.sh`, `sut-prepare.sh`, `tools/mssntp.py` und aus `freehold-crowdsec` `upstream/apt-source.sh` (als `crowdsec-apt-source.sh`) und `share/keyrings/havora-thirdparty.asc`. `crowdsec` und der Bouncer kommen aus dem Spiegel von Spille IT (Kanal stable; `CROWDSEC_APT_URI=https://repo.bashclub.org/havora/thirdparty-testing` für testing, auch in die Antwortdatei übernommen). Mit `CROWDSEC_UPGRADE_FROM=previous` installiert der Lauf zuerst die Vorversion von `crowdsec` und prüft nach den CrowdSec-Prüfungen das Update per unattended-upgrades (Workflow „Spiegel“ in `freehold-crowdsec`). Eine andere Test-VM wählen `VMID`, `IP`, `MAC` und (mit `BASE=bashclub-os`) `PORT`, z. B. `VMID=9240 IP=10.91.0.140 MAC=52:54:00:91:01:40 PORT=8098`, damit zwei Läufe parallel laufen können. Prüfungen von `run-s1.sh`:
 
@@ -26,3 +28,23 @@ Mit `BASE=bashclub-os` zusätzlich: `/etc/bashclub/updates.conf` aus der Antwort
 **Test-Registry und Image-Namen:** Der Testserver löst `registry.havora-it.de` per `/etc/hosts` zur Infra-VM auf (`sut-prepare.sh`) und zieht `registry.havora-it.de/havora-identity/samba:<reihe>` (Schema `havora-<dienst>/<komponente>`, seit 2026-10-29; vorher `havora-samba`, das für Umstiegstests mit altem Stand weiter in der Registry liegt). Die Images kommen aus der CI von `freehold-images` (signiert mit Wegwerf-Testschlüsseln, der Testserver erzwingt keine Signatur); fehlt eins, `infra-push-samba.sh` mit dem Containerfile aus `freehold-images/samba/` auf der Infra-VM. Das Zertifikat der Test-Registry muss nicht zum Namen passen (`insecure`).
 
 Abweichungen vom Produktweg, bis Installer, apt-Repo und Registry stehen: Root nicht auf ZFS (ohne `BASE=bashclub-os`), Pakete als Dateien statt aus dem apt-Repo, Test-Registry statt `registry.havora-it.de`.
+
+## Szenario Minimal-Ausstattung (`run-minimal.sh`)
+
+Prüft das Zusammenspiel von havora-core, -host, -firewall, -crowdsec (Engine aus dem Spiegel, Kanal `CROWDSEC_APT_URI`, Vorgabe testing), -identity und -proxy auf einer frischen VM mit bashclub OS. Testnetz auf dem Server: Pebble als ACME-CA, Knot für DNS-01 per RFC 2136 (aus `freehold-proxy/tests/vm/checks.sh`), Test-SMTP auf wg0, Test-Modul `oidctest` (OIDC-Client aus `freehold-identity/tests/vm`). Zwei Netz-Namespaces: `extern` (192.0.2.0/24, 2001:db8:e2e::/64) spielt das Internet, `lan` (172.31.99.0/24) ein Netz aus `access.internal_networks`.
+
+- **Installation:** `validate`, `apply`, zweiter Lauf ändert nichts, Samba, Authelia, SAMADCON und Caddy healthy, Wildcard von der ACME-CA.
+- **Anmeldung über Caddy** (alle Anfragen per HTTPS über Port 443, von außen): Anmeldeseite mit HSTS ohne Server-Kennung, OIDC-Discovery (issuer, Endpunkte, JWKS), AD-Nutzer mit Code per Mail und TOTP, OIDC-Code-Flow mit PKCE.
+- **Verwaltung `admin.<domain>`:** von außen 403 (auch mit 2FA), aus `lan` Weiterleitung zur Anmeldung, SAMADCON nur für Domain Admins mit 2FA, von der Infra-VM 302.
+- **Firewall:** nmap aus `extern` (IPv4/IPv6 alle TCP-Ports, UDP-Auswahl): offen nur 80 und 443; SSH aus `lan`; Samba-Ports von der Infra-VM; ein rootful Container auf `0.0.0.0` ist lokal erreichbar, von außen nicht (forward-Policy drop).
+- **CrowdSec:** Zugriffe von Caddy und sshd werden zerlegt; Fehlanmeldungen an Authelia (über Caddy) von 192.0.2.7 führen zur Sperre, der nftables-Bouncer verwirft danach die Pakete, 192.0.2.8 bleibt erreichbar.
+- **Status:** `havora status`, `--checkmk`, `--json` und der Checkmk-Agent ohne WARN/CRIT.
+- **Neustart:** Entsperren über Tang (Infra-VM 9103), alle Container healthy, Status grün, `apply -n` leer, Anmeldung mit TOTP, Discovery, admin intern.
+- **Optional Let's Encrypt Staging über deSEC** (`<eingabe>/desec.env` mit `DESEC_DOMAIN`, `DESEC_ZONE`, `DESEC_TOKEN`; nur der eingeschränkte Server-Token nach ADR 0016, nie ins Repo): Domain umstellen (Realm des DC bleibt), Wildcard mit Aussteller „(STAGING)“, Konto und Zertifikat im Speicher von Caddy (Erneuerung), Token darf nur `_acme-challenge` schreiben. Die Datei liegt nur während der Prüfung auf dem Testserver.
+
+```sh
+sh proxmox/minimal/eingabe.sh ~/code/freehold-office /tmp/minimal-in   # lokal
+scp -r /tmp/minimal-in proxmox/run-minimal.sh root@pvebuild:/root/minimal/
+ssh root@pvebuild sh /root/minimal/run-minimal.sh /root/minimal/minimal-in
+```
+

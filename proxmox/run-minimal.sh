@@ -1,0 +1,160 @@
+#!/bin/sh
+# ssh_opts wird bewusst aufgeteilt, Befehle für die Gegenseite bewusst
+# lokal zusammengesetzt
+# shellcheck disable=SC2029,SC2086
+# Szenario Minimal-Ausstattung: havora-core/-host, -firewall, -crowdsec,
+# -identity und -proxy zusammen auf bashclub OS (Muster run-s1.sh). Als root
+# auf dem Proxmox-Host: frische VM aus der testing-ISO, Pakete und
+# Antwortdatei aus <eingabe> (minimal/eingabe.sh), Prüfungen des
+# Zusammenspiels, danach VM löschen (--keep: behalten).
+#
+# Aufruf: run-minimal.sh <eingabe> [--keep]
+#   VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
+#   CROWDSEC_APT_URI: Kanal des Spiegels (Vorgabe testing)
+#   <eingabe>/desec.env (optional, nie ins Repo): zum Schluss echtes
+#     Wildcard von Let's Encrypt Staging per DNS-01 über deSEC (ADR 0016);
+#     DESEC_DOMAIN, DESEC_ZONE, DESEC_TOKEN (eingeschränkter Server-Token)
+set -u
+input=$(cd "$1" && pwd)
+keep=${2:-}
+vmid=${VMID:-9280}
+ip=${IP:-10.91.0.180}
+mac=${MAC:-52:54:00:91:01:80}
+infra=10.91.0.20
+domain=e2e.example.org
+apt_uri=${CROWDSEC_APT_URI:-https://repo.bashclub.org/havora/thirdparty-testing}
+failed=0
+out=/tmp/e2e-minimal-$vmid
+: >"$out-messung.txt"
+
+ssh_opts="-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
+sut() { timeout 900 ssh $ssh_opts "root@$ip" "cd /; $*"; }
+infra() { timeout 300 ssh $ssh_opts "debian@$infra" "$@"; }
+check() {
+	name=$1
+	shift
+	if "$@" >"$out-check.txt" 2>&1; then
+		echo "OK     $name"
+		grep '^OK ' "$out-check.txt" | sed 's/^OK /       /'
+	else
+		echo "FEHLER $name"
+		sed 's/^/       /' "$out-check.txt" | tail -12
+		failed=$((failed + 1))
+	fi
+	grep '^MESSUNG ' "$out-check.txt" | sed 's/^MESSUNG //' >>"$out-messung.txt"
+}
+# Prüfungen aus minimal/checks.sh auf dem Testserver
+mc() { sut "E2E_DOMAIN=$domain bash /root/e2e/checks.sh $*"; }
+cs() { sut "sh /root/e2e/crowdsec-checks.sh $*"; }
+wait_sut() {
+	sleep 15
+	for _ in $(seq 60); do sut true 2>/dev/null && return 0; sleep 5; done
+	return 1
+}
+idempotent() { sut "havora apply -n | grep -qx 'Keine Änderungen.'"; }
+
+echo "== VM $vmid ($ip) mit bashclub OS aus der ISO"
+PORT=${PORT:-8280} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
+wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
+
+thp=$(infra "sudo tang-show-keys" | head -1)
+disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
+sut "mkdir -p /root/e2e"
+# desec.env erst am Ende und nur bei Bedarf (0600)
+set --
+for f in "$input"/*; do [ "${f##*/}" = desec.env ] || set -- "$@" "$f"; done
+scp $ssh_opts -q -r "$@" "root@$ip:/root/e2e/"
+sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/"
+check "Installer-Ersatz (rpool/hv, Tang, Test-Registry, Spiegel $apt_uri)" sut "CROWDSEC_APT_URI='$apt_uri' sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
+check "Testnetz: Pebble, Knot, Namespaces extern und lan" mc testnetz
+sut "sed -e 's/__TANG_THP__/$thp/' -e 's|^crowdsec:\$|crowdsec:\\n  apt: {uri: \"$apt_uri\"}|' /root/e2e/havora.yaml >/root/havora.yaml"
+check "Antwortdatei (Wurzel der ACME-CA)" mc antwortdatei
+check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
+check "Test-Modul oidctest" mc modul
+sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
+[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
+
+echo "== Installation"
+check "havora validate" sut "havora validate"
+check "havora apply (Exit-Code 0)" sut "havora apply"
+check "Idempotenz: zweites apply ändert nichts (apply -n leer)" idempotent
+check "Idempotenz: zweiter Lauf von apply ändert nichts" sut "havora apply | grep -qx 'Keine Änderungen.'"
+check "Samba, Authelia, SAMADCON, Caddy healthy (status --json)" mc healthy
+mc smtp >/dev/null 2>&1
+check "Zertifikat *.$domain von der ACME-CA an sso und admin" mc cert
+
+echo "== Anmeldung über Caddy (sso.$domain, von außen)"
+check "sso: Anmeldeseite, HSTS, ohne Server-Kennung" mc e2e extern 192.0.2.8 headers
+check "OIDC-Discovery: issuer, Endpunkte, JWKS" mc e2e extern 192.0.2.8 discovery
+check "AD-Nutzer e2e-anna (Domain Admins), e2e-bert" mc e2e extern 192.0.2.8 users
+check "Erste Anmeldung: Passwort, Code per Mail, TOTP einrichten, Anmeldung mit TOTP" mc e2e extern 192.0.2.8 totp
+check "TOTP für e2e-bert" mc e2e extern 192.0.2.8 totp-bert
+check "OIDC: Code-Flow mit PKCE über Caddy" mc e2e extern 192.0.2.8 oidc
+
+echo "== Verwaltung admin.$domain (SAMADCON) nur intern"
+check "Von außen: 403, auch mit 2FA" mc e2e extern 192.0.2.8 admin-extern
+check "Aus internal_networks (lan): Anmeldung, SAMADCON nur für Admins" mc e2e lan 172.31.99.7 admin-intern
+check "Von der Infra-VM (10.91.0.20, intern): 302 zur Anmeldung" infra "curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --resolve admin.$domain:443:$ip https://admin.$domain/ | grep -q '^302 https://sso.$domain/'"
+
+echo "== Firewall"
+check "nmap von außen: nur 80/443 (TCP), UDP nichts offen" mc nmap
+check "Aus lan: SSH erreichbar" mc ssh-lan
+# Samba nur über die Dienst-Adresse: nftables leitet per redirect auf die
+# Adresse der eingehenden Schnittstelle um, Podman veröffentlicht nur auf
+# 127.0.0.1, Dienst-Adresse und wg0 (aus "lan" daher nicht prüfbar)
+check "Aus internal_networks (Infra-VM): DNS, Kerberos, LDAP, LDAPS, SMB" infra "for p in 53 88 389 636 445; do timeout 3 bash -c \"</dev/tcp/$ip/\$p\" || { echo \"Port \$p zu\"; exit 1; }; done"
+check "forward-Policy drop: Container auf 0.0.0.0 von außen nicht erreichbar" mc forward-drop
+
+echo "== CrowdSec"
+check "Engine, Bouncer, sync, Import-Timer aktiv" cs dienste
+check "Zugriffe von Caddy und sshd werden zerlegt" mc erfassung
+check "Brute-Force auf Authelia (192.0.2.7) → Sperre per nftables, 192.0.2.8 frei" mc bruteforce-authelia
+mc entsperren 192.0.2.7 >/dev/null 2>&1
+check "CrowdSec-Status grün" cs status
+
+echo "== Status"
+check "havora status, --checkmk, --json grün" mc status-gruen
+sut "havora status" >"$out-status.txt" 2>&1
+sed 's/^/       /' "$out-status.txt"
+check "Idempotenz nach den Prüfungen" idempotent
+
+echo "== Neustart, Entsperren über Tang"
+sut "systemctl reboot" 2>/dev/null
+check "Testserver wieder erreichbar" wait_sut
+check "rpool/hv entsperrt" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
+check "Alle Container healthy (≤ 7 min)" sut "timeout 420 sh -c 'until bash /root/e2e/checks.sh healthy; do sleep 10; done'"
+mc netze >/dev/null 2>&1
+mc smtp >/dev/null 2>&1
+check "havora status, --checkmk, --json grün" mc status-gruen
+check "apply -n nach Neustart leer" idempotent
+check "Anmeldung mit TOTP über Caddy (Zertifikat und SQLite erhalten)" mc e2e extern 192.0.2.8 login
+check "OIDC-Discovery nach Neustart" mc e2e extern 192.0.2.8 discovery
+check "admin intern nach Neustart" mc e2e lan 172.31.99.7 admin-intern
+check "CrowdSec nach Neustart aktiv" cs dienste
+
+if [ -f "$input/desec.env" ]; then
+	echo "== Let's Encrypt Staging über deSEC"
+	scp $ssh_opts -q "$input/desec.env" "root@$ip:/root/e2e/desec.env"
+	sut "chmod 0600 /root/e2e/desec.env"
+	ddomain=$(sed -n 's/^DESEC_DOMAIN=//p' "$input/desec.env")
+	dzone=$(sed -n 's/^DESEC_ZONE=//p' "$input/desec.env")
+	check "Antwortdatei auf $ddomain, deSEC, letsencrypt-staging" sut "python3 /root/e2e/minimal-desec.py /root/e2e/desec.env"
+	check "havora apply mit deSEC" sut "havora apply"
+	check "Zertifikat *.$ddomain von Let's Encrypt (STAGING)" sut "E2E_DOMAIN=$ddomain bash /root/e2e/proxy-checks.sh zertifikat-staging"
+	check "Server-Token darf nur _acme-challenge schreiben (ADR 0016)" sut "E2E_DOMAIN=$ddomain bash /root/e2e/proxy-checks.sh desec-nur-acme $dzone"
+	check "Erneuerung: Caddy verwaltet das Zertifikat (ACME-Konto, Ablauf)" sut "E2E_DOMAIN=$ddomain bash /root/e2e/checks.sh erneuerung"
+	check "Idempotenz mit deSEC" idempotent
+	sut "rm -f /root/e2e/desec.env"
+fi
+
+if [ "$keep" != --keep ]; then
+	qm stop "$vmid" >/dev/null 2>&1
+	qm destroy "$vmid" --purge >/dev/null
+	echo "== VM $vmid gelöscht"
+fi
+if [ -s "$out-messung.txt" ]; then
+	echo "== Messwerte"
+	sed 's/^/       /' "$out-messung.txt"
+fi
+echo "== Ergebnis: $failed Fehler"
+[ "$failed" -eq 0 ]

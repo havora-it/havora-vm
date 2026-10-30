@@ -1,0 +1,195 @@
+#!/usr/bin/python3
+"""Anmeldung über havora-proxy (Caddy) statt direkt an Authelia.
+
+Nutzt die Schritte aus freehold-identity/tests/vm/identity-e2e.py, schickt
+aber jede Anfrage per HTTPS an Port 443 des Servers, so wie ein Browser von
+außen bzw. aus dem internen Netz. Läuft auf dem Testserver als root, im
+Netz-Namespace der Quelle (checks.sh: "extern" 192.0.2.0/24 oder "lan"
+172.31.99.0/24).
+
+Umgebung:
+  E2E_CONNECT  Adresse des Servers aus Sicht der Quelle (192.0.2.1, 172.31.99.1)
+  E2E_SOURCE   Quelladresse (z. B. 192.0.2.8)
+  E2E_CA       Wurzel der ACME-CA (Pebble), Standard /root/e2e-acme-root.pem
+
+Aufruf: minimal-e2e.py <schritt> [args], Schritte siehe main().
+"""
+import http.client
+import importlib.util
+import json
+import os
+import socket
+import ssl
+import sys
+import time
+
+spec = importlib.util.spec_from_file_location(
+    "ie", os.path.join(os.path.dirname(os.path.abspath(__file__)), "identity-e2e.py"))
+ie = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ie)
+
+CONNECT = os.environ.get("E2E_CONNECT", "192.0.2.1")
+SOURCE = os.environ.get("E2E_SOURCE")
+CA = os.environ.get("E2E_CA", "/root/e2e-acme-root.pem")
+fail = ie.fail
+
+
+class Connection(http.client.HTTPSConnection):
+    """HTTPS an CONNECT:443, SNI und Zertifikatsprüfung für den Namen <host>."""
+
+    def connect(self):
+        sock = socket.create_connection((CONNECT, 443), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def https(method, host, path, body=None, headers=None, cookies=None):
+    """Eine Anfrage an <host> über Port 443 des Servers (gegen die ACME-Wurzel geprüft)."""
+    ctx = ssl.create_default_context(cafile=CA)
+    conn = Connection(host, 443, timeout=30, context=ctx, source_address=(SOURCE, 0) if SOURCE else None)
+    h = {"Host": host, "Accept": "application/json"}
+    if cookies:
+        h["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+    h.update(headers or {})
+    conn.request(method, path, body=body, headers=h)
+    response = conn.getresponse()
+    data = response.read()
+    return response, data
+
+
+def request(self, method, path, body=None, headers=None, host=None, port=None):
+    """Ersatz für identity-e2e.Session.request: über Caddy, ohne eigene X-Forwarded-*."""
+    if body is not None and not isinstance(body, (bytes, str)):
+        body = json.dumps(body)
+        headers = dict(headers or {}, **{"Content-Type": "application/json"})
+    headers = {k: v for k, v in (headers or {}).items() if not k.lower().startswith("x-forwarded-")}
+    response, data = https(method, host or self.host, path, body, headers, self.cookies)
+    for name, value in response.getheaders():
+        if name.lower() == "set-cookie":
+            key, _, rest = value.partition("=")
+            self.cookies[key] = rest.split(";", 1)[0]
+    return response.status, dict((k.lower(), v) for k, v in response.getheaders()), data
+
+
+ie.Session.request = request
+
+
+def step_discovery():
+    """OIDC-Discovery über Caddy: issuer und alle Endpunkte unter https://sso.<domain>."""
+    d = ie.domain()
+    issuer = f"https://sso.{d}"
+    response, data = https("GET", f"sso.{d}", "/.well-known/openid-configuration")
+    if response.status != 200:
+        fail(f"Discovery: HTTP {response.status}")
+    conf = json.loads(data)
+    if conf.get("issuer") != issuer:
+        fail(f"issuer {conf.get('issuer')}, erwartet {issuer}")
+    endpoints = {k: v for k, v in conf.items() if k.endswith("_endpoint") or k == "jwks_uri"}
+    wrong = {k: v for k, v in endpoints.items() if not v.startswith(issuer + "/")}
+    if wrong or "authorization_endpoint" not in endpoints or "token_endpoint" not in endpoints:
+        fail(f"Endpunkte nicht unter {issuer}: {wrong or endpoints}")
+    if "S256" not in conf.get("code_challenge_methods_supported", []):
+        fail("PKCE S256 fehlt in der Discovery")
+    path = conf["jwks_uri"][len(issuer):]
+    response, data = https("GET", f"sso.{d}", path)
+    keys = json.loads(data).get("keys", []) if response.status == 200 else []
+    if not any(k.get("kid") == "havora" and k.get("alg") == "RS256" for k in keys):
+        fail(f"JWKS: HTTP {response.status}, Schlüssel {[k.get('kid') for k in keys]}")
+    print(f"OK Discovery {issuer}: {len(endpoints)} Endpunkte unter dem issuer, JWKS mit Schlüssel havora (RS256)")
+
+
+def step_headers():
+    """sso.<domain> über Caddy: Anmeldeseite, HSTS, keine Server-Kennung."""
+    d = ie.domain()
+    response, data = https("GET", f"sso.{d}", "/", headers={"Accept": "text/html"})
+    h = {k.lower(): v for k, v in response.getheaders()}
+    if response.status != 200 or b"authelia" not in data.lower():
+        fail(f"sso.{d}/: HTTP {response.status}")
+    if not h.get("strict-transport-security", "").startswith("max-age=") or "server" in h:
+        fail(f"Header: HSTS {h.get('strict-transport-security')}, Server {h.get('server')}")
+    print(f"OK https://sso.{d}/: Anmeldeseite, HSTS, ohne Server-Kennung")
+
+
+def admin_get(session=None):
+    d = ie.domain()
+    response, data = https("GET", f"admin.{d}", "/", headers={"Accept": "text/html"},
+                           cookies=session.cookies if session else None)
+    return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+
+
+def step_admin_extern():
+    """admin.<domain> von außen: 403, auch mit gültiger Anmeldung (2FA, Domain Admins)."""
+    status, _, data = admin_get()
+    if status != 403 or "Kein Zugriff".encode() not in data:
+        fail(f"ohne Anmeldung: HTTP {status}, erwartet 403 (Fehlerseite)")
+    anna = ie.second_factor("e2e-anna")
+    status, _, _ = admin_get(anna)
+    if status != 403:
+        fail(f"e2e-anna mit 2FA von außen: HTTP {status}, erwartet 403")
+    print("OK admin von außen: 403 ohne und mit Anmeldung (e2e-anna, 2FA)")
+
+
+def step_admin_intern():
+    """admin.<domain> aus internal_networks: Anmeldung über Authelia, dann SAMADCON."""
+    d = ie.domain()
+    status, headers, _ = admin_get()
+    location = headers.get("location", "")
+    if status != 302 or not location.startswith(f"https://sso.{d}/"):
+        fail(f"ohne Anmeldung: HTTP {status} {location[:100]}, erwartet 302 nach sso")
+    print(f"OK admin intern ohne Anmeldung: 302 nach {location.split('?')[0]}")
+    one = ie.login("e2e-anna")
+    status, _, _ = admin_get(one)
+    if status not in (302, 401):
+        fail(f"e2e-anna nur mit Passwort: HTTP {status}, erwartet 302/401 (2FA Pflicht)")
+    anna = ie.second_factor("e2e-anna")
+    status, _, data = admin_get(anna)
+    if status != 200 or b"<html" not in data.lower():
+        fail(f"e2e-anna (2FA, Domain Admins): HTTP {status}, erwartet SAMADCON")
+    print("OK admin intern: e2e-anna mit 2FA erreicht SAMADCON (200), nur Passwort nicht")
+    bert = ie.second_factor("e2e-bert")
+    status, _, _ = admin_get(bert)
+    if status != 403:
+        fail(f"e2e-bert (keine Admin-Gruppe): HTTP {status}, erwartet 403")
+    print("OK admin intern: e2e-bert (keine Admin-Gruppe) 403")
+
+
+def step_bruteforce(count="30"):
+    """Falsche Passwörter an /api/firstfactor (über Caddy); Antworten zählen."""
+    d = ie.domain()
+    codes = {}
+    for i in range(int(count)):
+        try:
+            response, _ = https("POST", f"sso.{d}", "/api/firstfactor",
+                                json.dumps({"username": "e2e-opfer", "password": f"falsch-{i}",  # gitleaks:allow
+                                            "keepMeLoggedIn": False}),
+                                {"Content-Type": "application/json"})
+            codes[response.status] = codes.get(response.status, 0) + 1
+        except OSError as e:
+            codes[type(e).__name__] = codes.get(type(e).__name__, 0) + 1
+            break
+        time.sleep(0.2)
+    print(f"OK {sum(codes.values())} Fehlanmeldungen an sso: {codes}")
+
+
+def step_reachable():
+    """sso über Caddy erreichbar (Exit-Code 0/1, für Sperr-Prüfungen)."""
+    d = ie.domain()
+    try:
+        response, _ = https("GET", f"sso.{d}", "/api/health")
+    except OSError as e:
+        fail(f"nicht erreichbar: {type(e).__name__}")
+    print(f"OK erreichbar: HTTP {response.status}")
+
+
+def main():
+    steps = {"discovery": step_discovery, "headers": step_headers, "admin-extern": step_admin_extern,
+             "admin-intern": step_admin_intern, "bruteforce": step_bruteforce, "reachable": step_reachable,
+             # Schritte aus identity-e2e.py, hier über Caddy
+             "users": ie.step_users, "totp": ie.step_totp, "totp-bert": lambda: ie.step_totp("e2e-bert"),
+             "oidc": ie.step_oidc,
+             "login": lambda: print("OK Anmeldung mit TOTP über Caddy: Stufe "
+                                    f"{ie.second_factor('e2e-anna').api('GET', '/api/state')['authentication_level']}")}
+    steps[sys.argv[1]](*sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()
