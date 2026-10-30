@@ -28,6 +28,23 @@ py() {
 	[ "$ns" = lan ] && connect=172.31.99.1
 	ip netns exec "$ns" env E2E_CONNECT=$connect E2E_SOURCE="$src" python3 "$dir/minimal-e2e.py" "$@"
 }
+# dns_udp <namespace> <server> <name>: DNS-Anfrage (SOA) über UDP, Exit-Code 0 bei Antwort
+dns_udp() {
+	ip netns exec "$1" python3 - "$2" "$3" <<'PY'
+import socket, struct, sys
+server, name = sys.argv[1], sys.argv[2]
+q = struct.pack(">HHHHHH", 0x4e32, 0x0100, 1, 0, 0, 0)
+q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 6, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+s.sendto(q, (server, 53))
+try:
+    data = s.recv(512)
+except OSError:
+    sys.exit(1)
+sys.exit(0 if data[:2] == q[:2] else 1)
+PY
+}
 decided() {
 	cscli decisions list -i "$1" -o json | python3 -c '
 import json, sys
@@ -207,6 +224,84 @@ erneuerung)
 	;;
 entsperren)
 	cscli decisions delete -i "$2" >/dev/null
+	;;
+lan2)
+	# Zweite Netzwerkkarte (net1, MAC $2) im zweiten internen Netz $3 (CIDR),
+	# dauerhaft über NetworkManager
+	dev=$(ip -o link | awk -v m="$2" 'tolower($0) ~ m { sub(":", "", $2); print $2 }')
+	[ -n "$dev" ] || { echo "Netzwerkkarte $2 fehlt"; exit 1; }
+	nmcli -t -f NAME con show | grep -qx e2e-lan2 ||
+		nmcli con add type ethernet ifname "$dev" con-name e2e-lan2 ipv4.method manual \
+			ipv4.addresses "$3" ipv6.method disabled >/dev/null
+	nmcli con up e2e-lan2 >/dev/null
+	echo "OK $dev: $(ip -4 -o addr show dev "$dev" | awk '{print $4}')"
+	;;
+samba-netze)
+	# Samba aus "lan" (veth, internal_networks) über 172.31.99.1 erreichbar,
+	# aus "extern" weder über die öffentliche noch über interne Adressen
+	# ($@: weitere eigene Adressen, z. B. zweite Netzwerkkarte)
+	shift
+	rc=0
+	for p in 53 88 389 445 636 3268; do
+		ip netns exec lan timeout 3 bash -c "</dev/tcp/172.31.99.1/$p" 2>/dev/null || { echo "lan: Port $p zu"; rc=1; }
+	done
+	dns_udp lan 172.31.99.1 "ad.$domain" || { echo "lan: DNS (UDP) ohne Antwort"; rc=1; }
+	for a in 192.0.2.1 "$@"; do
+		for p in 53 88 389 445 636; do
+			if ip netns exec extern timeout 3 bash -c "</dev/tcp/$a/$p" 2>/dev/null; then echo "extern: $a:$p offen"; rc=1; fi
+		done
+		if dns_udp extern "$a" "ad.$domain"; then echo "extern: DNS auf $a antwortet"; rc=1; fi
+	done
+	# Podman veröffentlicht nie auf einer öffentlichen Adresse
+	if ss -Hltnu | awk '{print $5}' | grep -E '^(192\.0\.2\.1|0\.0\.0\.0|\[::\]|\*):1(0053|0088|0389|0445|0636)$'; then echo "Samba auf öffentlicher Adresse"; rc=1; fi
+	[ $rc -eq 0 ] && echo "OK lan erreicht Samba, extern nicht ($*)"
+	exit $rc
+	;;
+authelia-szenario)
+	# Die Fehlanmeldungen (bruteforce-authelia) erkennt das Szenario der
+	# Collection LePresidente/authelia aus dem Journal von Authelia
+	wait_for 60 sh -c "cscli alerts list -o json | grep -q 'LePresidente/authelia-bf'" || { cscli alerts list; exit 1; }
+	cscli alerts list -o json | python3 -c '
+import json, sys
+alerts = json.load(sys.stdin) or []
+seen = sorted({(a["scenario"], a["source"]["value"]) for a in alerts if "authelia" in a["scenario"]})
+print("MESSUNG Authelia-Szenarien:", seen)'
+	echo "MESSUNG Authelia zerlegt: $(parsed havora-identity-authelia)"
+	;;
+realm-fest)
+	# Domain bzw. Realm nach der Einrichtung: validate und apply weisen ab,
+	# smb.conf und Antwortdatei bleiben unverändert
+	live=/var/lib/havora/havora.yaml
+	cp -p "$live" /root/havora.yaml.vorher
+	sum=$(sha256sum /srv/hv/identity/etc/smb.conf)
+	msg="Die Domain kann nach der Einrichtung nicht geändert werden, der Server muss neu aufgesetzt werden."
+	realm=AD.${domain^^}
+	sed "s/^domain: {primary: $domain}/domain: {primary: neu.example.org}/" "$live" >/root/havora-neu.yaml
+	grep -q 'primary: neu.example.org' /root/havora-neu.yaml || { echo "Domain nicht ersetzt"; exit 1; }
+	rc=0
+	havora validate -c /root/havora-neu.yaml >/tmp/e2e-realm.txt 2>&1 || rc=$?
+	cat /tmp/e2e-realm.txt
+	[ $rc -eq 1 ] || { echo "validate: Exit-Code $rc"; exit 1; }
+	grep -qF "FEHLER identity/realm: $msg" /tmp/e2e-realm.txt || exit 1
+	grep -qF "Realm eingerichtet $realm (sam.ldb)" /tmp/e2e-realm.txt || exit 1
+	# Realm ausdrücklich geändert, Domain gleich
+	sed "s/^identity:\$/identity:\\n  realm: dc.$domain/" "$live" >/root/havora-realm.yaml
+	grep -q "realm: dc.$domain" /root/havora-realm.yaml || { echo "Realm nicht eingefügt"; exit 1; }
+	rc=0
+	havora validate -c /root/havora-realm.yaml >/tmp/e2e-realm2.txt 2>&1 || rc=$?
+	cat /tmp/e2e-realm2.txt
+	[ $rc -eq 1 ] || { echo "Realm-Änderung nicht abgewiesen (Exit-Code $rc)"; exit 1; }
+	grep -qF "$msg" /tmp/e2e-realm2.txt || exit 1
+	# apply mit der geänderten Antwortdatei: abgewiesen, nichts geändert
+	install -m 0600 /root/havora-neu.yaml "$live"
+	rc=0
+	havora apply >/tmp/e2e-realm3.txt 2>&1 || rc=$?
+	install -m 0600 /root/havora.yaml.vorher "$live"
+	cat /tmp/e2e-realm3.txt
+	[ $rc -ne 0 ] || { echo "apply nicht abgewiesen"; exit 1; }
+	grep -qF "$msg" /tmp/e2e-realm3.txt || exit 1
+	[ "$(sha256sum /srv/hv/identity/etc/smb.conf)" = "$sum" ] || { echo "smb.conf geändert"; exit 1; }
+	echo "OK validate und apply weisen die Änderung ab (Exit-Code $rc), smb.conf unverändert"
 	;;
 e2e)
 	# e2e <namespace> <quelle> <schritt…>
