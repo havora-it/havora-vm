@@ -11,6 +11,9 @@
 # Aufruf: run-minimal.sh <eingabe> [--keep]
 #   VMID, IP, MAC, PORT: Test-VM und Port des Antwortdatei-Servers
 #   CROWDSEC_APT_URI: Kanal des Spiegels (Vorgabe testing)
+#   LAN2: zweites internes Netz (/24, Vorgabe 10.92.<VMID mod 100>) an der
+#     zweiten Netzwerkkarte der VM (net1 an vmbr1); der Server bekommt .1,
+#     ein Client im Netz-Namespace e2e<VMID> auf dem Proxmox-Host .7
 #   <eingabe>/desec.env (optional, nie ins Repo): zum Schluss echtes
 #     Wildcard von Let's Encrypt Staging per DNS-01 über deSEC (ADR 0016);
 #     DESEC_DOMAIN, DESEC_ZONE, DESEC_TOKEN (eingeschränkter Server-Token)
@@ -23,6 +26,9 @@ mac=${MAC:-52:54:00:91:01:80}
 infra=10.91.0.20
 domain=e2e.example.org
 apt_uri=${CROWDSEC_APT_URI:-https://repo.bashclub.org/havora/thirdparty-testing}
+lan2=${LAN2:-10.92.$((vmid % 100))}
+mac2=$(printf '52:54:00:92:%02x:%02x' $((vmid / 100 % 256)) $((vmid % 100)))
+ns2=e2e$vmid
 failed=0
 out=/tmp/e2e-minimal-$vmid
 : >"$out-messung.txt"
@@ -52,11 +58,36 @@ wait_sut() {
 	return 1
 }
 idempotent() { sut "havora apply -n | grep -qx 'Keine Änderungen.'"; }
+# Client im zweiten internen Netz: Netz-Namespace auf dem Proxmox-Host, per
+# veth an vmbr1 (nur für die Dauer des Tests)
+lan2_up() {
+	lan2_down
+	ip netns add "$ns2" &&
+		ip link add "${ns2}h" type veth peer name "${ns2}n" &&
+		ip link set "${ns2}n" netns "$ns2" &&
+		ip link set "${ns2}h" master vmbr1 up &&
+		ip -n "$ns2" addr add "$lan2.7/24" dev "${ns2}n" &&
+		ip -n "$ns2" link set "${ns2}n" up &&
+		ip -n "$ns2" link set lo up
+}
+lan2_down() {
+	ip link del "${ns2}h" 2>/dev/null
+	ip netns del "$ns2" 2>/dev/null
+	return 0
+}
+# lan2_samba: Samba-Ports von .7 aus auf der zweiten Netzwerkkarte des Servers
+lan2_samba() {
+	ip netns exec "$ns2" sh -c "for p in 53 88 389 445 636 3268; do timeout 3 bash -c \"</dev/tcp/$lan2.1/\$p\" || { echo \"Port \$p zu\"; exit 1; }; done"
+}
+trap lan2_down EXIT
 
 echo "== VM $vmid ($ip) mit bashclub OS aus der ISO"
 PORT=${PORT:-8280} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
 wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
 
+# Zweite Netzwerkkarte im laufenden Betrieb (virtio, Hotplug)
+qm set "$vmid" --net1 "virtio=$mac2,bridge=vmbr1" >/dev/null
+lan2_up || { echo "Namespace $ns2 auf dem Proxmox-Host gescheitert"; exit 1; }
 thp=$(infra "sudo tang-show-keys" | head -1)
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 sut "mkdir -p /root/e2e"
@@ -67,7 +98,8 @@ scp $ssh_opts -q -r "$@" "root@$ip:/root/e2e/"
 sut "cp /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/"
 check "Installer-Ersatz (rpool/hv, Tang, Test-Registry, Spiegel $apt_uri)" sut "CROWDSEC_APT_URI='$apt_uri' sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
 check "Testnetz: Pebble, Knot, Namespaces extern und lan" mc testnetz
-sut "sed -e 's/__TANG_THP__/$thp/' -e 's|^crowdsec:\$|crowdsec:\\n  apt: {uri: \"$apt_uri\"}|' /root/e2e/havora.yaml >/root/havora.yaml"
+sut "sed -e 's/__TANG_THP__/$thp/' -e 's|^crowdsec:\$|crowdsec:\\n  apt: {uri: \"$apt_uri\"}|' -e 's|^  internal_networks: \\[\\(.*\\)\\]|  internal_networks: [\\1, $lan2.0/24]|' /root/e2e/havora.yaml >/root/havora.yaml"
+check "Zweite Netzwerkkarte: $lan2.1/24" mc lan2 "$mac2" "$lan2.1/24"
 check "Antwortdatei (Wurzel der ACME-CA)" mc antwortdatei
 check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb"
 check "Test-Modul oidctest" mc modul
@@ -99,16 +131,18 @@ check "Von der Infra-VM (10.91.0.20, intern): 302 zur Anmeldung" infra "curl -sk
 echo "== Firewall"
 check "nmap von außen: nur 80/443 (TCP), UDP nichts offen" mc nmap
 check "Aus lan: SSH erreichbar" mc ssh-lan
-# Samba nur über die Dienst-Adresse: nftables leitet per redirect auf die
-# Adresse der eingehenden Schnittstelle um, Podman veröffentlicht nur auf
-# 127.0.0.1, Dienst-Adresse und wg0 (aus "lan" daher nicht prüfbar)
+# Samba auf allen internen Schnittstellen: nftables leitet per DNAT auf die
+# Dienst-Adresse um, Podman veröffentlicht nur dort und auf 127.0.0.1
 check "Aus internal_networks (Infra-VM): DNS, Kerberos, LDAP, LDAPS, SMB" infra "for p in 53 88 389 636 445; do timeout 3 bash -c \"</dev/tcp/$ip/\$p\" || { echo \"Port \$p zu\"; exit 1; }; done"
+check "Zweite Netzwerkkarte ($lan2.1, Client $lan2.7): DNS, Kerberos, LDAP, SMB, GC" lan2_samba
+check "Aus lan (veth) erreichbar; aus extern weder öffentlich noch intern" mc samba-netze "$ip" "$lan2.1"
 check "forward-Policy drop: Container auf 0.0.0.0 von außen nicht erreichbar" mc forward-drop
 
 echo "== CrowdSec"
 check "Engine, Bouncer, sync, Import-Timer aktiv" cs dienste
 check "Zugriffe von Caddy und sshd werden zerlegt" mc erfassung
 check "Brute-Force auf Authelia (192.0.2.7) → Sperre per nftables, 192.0.2.8 frei" mc bruteforce-authelia
+check "Szenario LePresidente/authelia-bf aus dem Journal von Authelia" mc authelia-szenario
 mc entsperren 192.0.2.7 >/dev/null 2>&1
 check "CrowdSec-Status grün" cs status
 
@@ -117,6 +151,10 @@ check "havora status, --checkmk, --json grün" mc status-gruen
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Idempotenz nach den Prüfungen" idempotent
+
+echo "== Domain und Realm nach der Einrichtung fest"
+check "validate und apply weisen neue Domain bzw. neuen Realm ab" mc realm-fest
+check "Idempotenz danach" idempotent
 
 echo "== Neustart, Entsperren über Tang"
 sut "systemctl reboot" 2>/dev/null
@@ -130,6 +168,7 @@ check "apply -n nach Neustart leer" idempotent
 check "Anmeldung mit TOTP über Caddy (Zertifikat und SQLite erhalten)" mc e2e extern 192.0.2.8 login
 check "OIDC-Discovery nach Neustart" mc e2e extern 192.0.2.8 discovery
 check "admin intern nach Neustart" mc e2e lan 172.31.99.7 admin-intern
+check "Samba über die zweite Netzwerkkarte nach Neustart" lan2_samba
 check "CrowdSec nach Neustart aktiv" cs dienste
 
 if [ -f "$input/desec.env" ]; then
