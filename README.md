@@ -16,6 +16,7 @@ Bis der Forgejo-Runner mit KVM und die Infra-VM (`planung/test-strategie.md`) st
 | `minimal/eingabe.sh <arbeitsbereich> <ziel>` | lokal (podman) | Eingabe für `run-minimal.sh`: baut havora-core/-host, -firewall, -crowdsec, -identity, -proxy wie die CI (`dpkg-buildpackage` in `debian:trixie`, je `REF_<REPO>`, Standard `origin/main`) und legt die Testdateien der Repos dazu |
 | `run-minimal.sh <eingabe> [--keep]` | Proxmox-Host | Szenario **Minimal-Ausstattung**: alle Basismodule zusammen auf bashclub OS (Standard VM 9280, 10.91.0.180) |
 | `smtp-ldap/eingabe.sh <arbeitsbereich> <ziel>`, `run-smtp-ldap.sh <eingabe> [--keep]` | lokal bzw. Proxmox-Host | Szenario **SMTP, Lesekonten, DANE** (Minimal-Ausstattung mit vault und cloud, Standard VM 9289, 10.91.0.189): ohne havora-mail senden Authelia, Passwortsafe und Dateiablage direkt über `smtp` (Absender je Modul); die entfernten Felder `identity.authelia.smtp`, `vault.smtp`, `cloud.smtp` ergeben einen Fehler mit Verweis auf `smtp`; LDAP-Lesekonto `havora-ldap-e2e` des Testmoduls `oidctest` (lesen ja, schreiben nein, keine Anmeldung an Authelia, nach `module disable` deaktiviert, nach `enable` wieder aktiv, nach Neustart); DANE: Zertifikat gelöscht bzw. erneuert (Pebble mit 120 s Laufzeit) mit gleichem Schlüssel, Wechsel nur mit `havora-proxy rotate-key`; zuletzt mit havora-mail: alle drei senden über Stalwart (Konto `havora-smtp-<modul>`, App-Passwort nur von 127.0.0.1, fremder Absender abgewiesen), Stalwart über `smtp` als Smarthost zum Test-SMTP mit DKIM-Signatur der eigenen Domain |
+| `recovery/eingabe.sh <arbeitsbereich> <ziel>`, `run-recovery.sh <eingabe> [--keep]` | lokal bzw. Proxmox-Host | Szenario **Wiederherstellung** (ADR 0025), zwei frische VMs aus der Vorlage (Standard Quelle 9283/10.91.0.183, Backupziel 9293/10.91.0.193): Quelle ohne Installer (`recovery/quelle-einrichten.sh`: `rpool/hv` mit `keyformat=passphrase`, Tang der Infra-VM und eigener `tangd`), dort `freehold-core/tests/vm/recovery.sh` und Neustart; Rettungssystem (Platte der Quelle an die zweite VM, nur ZFS und der Ausdruck, `recovery-rescue.sh`); echte Replikation mit bashclub-zsync aus apt.bashclub.org (`ZSYNC_APT`, Vorgabe testing) mit `rotate-key` und `key_change` block/rename/transfer (`recovery-zsync.sh`); Restore nach `freehold-docs/kunden/restore-aus-backup.md` mit `bashclub-zsync-restore` und von Hand, danach Neustart (`recovery-restore.sh`) |
 
 `<eingabe>` enthält die Pakete (`havora-core`, `-host`, `-firewall`, `-identity`, `-crowdsec`), `s1/havora.yaml`, `s1/secrets.yaml` (nur Platzhalter), `s1/crowdsec-checks.sh`, `sut-prepare.sh`, `tools/mssntp.py` und aus `freehold-crowdsec` `upstream/apt-source.sh` (als `crowdsec-apt-source.sh`) und `share/keyrings/havora-thirdparty.asc`. `crowdsec` und der Bouncer kommen aus dem Spiegel von Spille IT (Kanal stable; `CROWDSEC_APT_URI=https://repo.bashclub.org/havora/thirdparty-testing` für testing, auch in die Antwortdatei übernommen). Mit `CROWDSEC_UPGRADE_FROM=previous` installiert der Lauf zuerst die Vorversion von `crowdsec` und prüft nach den CrowdSec-Prüfungen das Update per unattended-upgrades (Workflow „Spiegel“ in `freehold-crowdsec`). Eine andere Test-VM wählen `VMID`, `IP`, `MAC` und (mit `BASE=bashclub-os`) `PORT`, z. B. `VMID=9240 IP=10.91.0.140 MAC=52:54:00:91:01:40 PORT=8098`, damit zwei Läufe parallel laufen können. Prüfungen von `run-s1.sh`:
 
@@ -49,3 +50,15 @@ scp -r /tmp/minimal-in proxmox/run-minimal.sh root@pvebuild:/root/minimal/
 ssh root@pvebuild sh /root/minimal/run-minimal.sh /root/minimal/minimal-in
 ```
 
+
+## Szenario Wiederherstellung (`run-recovery.sh`)
+
+ADR 0025 auf zwei frischen VMs (Quelle und Backupziel), Tests aus `freehold-core/tests/vm` (siehe Tabelle oben). bashclub-zsync kommt aus `ZSYNC_APT` (Vorgabe `https://apt.bashclub.org/testing`). Das Log enthält die Testschlüssel der Wegwerf-VMs.
+
+```sh
+REF_CORE=origin/main sh proxmox/recovery/eingabe.sh ~/code/freehold-office /tmp/recovery-in   # lokal
+scp -r /tmp/recovery-in proxmox/run-recovery.sh root@pvebuild:/root/recovery/
+ssh root@pvebuild sh /root/recovery/run-recovery.sh /root/recovery/recovery-in
+```
+
+Lauf 2026-10-31 (havora-core 0.13.3, bashclub-zsync 1.0.19+git212.4d90a08): 167 OK, 0 Fehler, ~15 min.
