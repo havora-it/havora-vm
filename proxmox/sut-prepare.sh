@@ -38,8 +38,10 @@ fi
 (
 	umask 077
 	key=$(mktemp)
+	# keyformat=passphrase (ADR 0025, Entscheidung d): zsync erkennt einen
+	# Schlüsselwechsel am pbkdf2salt; die Passphrase sind die 64 Hex-Zeichen
 	openssl rand -hex 32 >"$key"
-	zfs create -o encryption=aes-256-gcm -o keyformat=hex -o keylocation=prompt \
+	zfs create -o encryption=aes-256-gcm -o keyformat=passphrase -o pbkdf2iters=100000 -o keylocation=prompt \
 		-o mountpoint=/srv/hv rpool/hv <"$key"
 	mkdir -p /etc/havora
 	clevis encrypt sss "{\"t\":1,\"pins\":{\"tang\":[{\"url\":\"$tang_url\",\"thp\":\"$tang_thp\"}]}}" \
