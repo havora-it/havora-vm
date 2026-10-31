@@ -147,6 +147,9 @@ def remote_login(address):
     except smtplib.SMTPAuthenticationError as e:
         print(f"OK Anmeldung von {address} abgewiesen: {e.smtp_code}")
         return
+    except smtplib.SMTPServerDisconnected:
+        print(f"OK Anmeldung von {address} abgewiesen (Stalwart trennt die Verbindung)")
+        return
     finally:
         s.close()
     fail(f"Anmeldung des Modulkontos von {address} angenommen")

@@ -128,23 +128,8 @@ check "module enable oidctest" sut "havora module enable oidctest"
 check "havora-ldap-e2e wieder aktiv, lesen ja, schreiben nein" id_e2e ldap-account e2e
 check "Idempotenz" idempotent
 
-echo "== Neustart"
-sut "systemctl reboot" 2>/dev/null
-check "Testserver wieder erreichbar" wait_sut
-check "rpool/hv entsperrt" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
-check "Alle Dienste healthy (≤ 7 min)" sut "timeout 420 sh -c 'until systemctl --user -M hv-vault@ is-active -q havora-vault-vaultwarden.service && systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
-sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
-check "havora-ldap-e2e nach Neustart" id_e2e ldap-account e2e
-check "Status ohne WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
-check "apply -n nach Neustart leer" idempotent
-
-echo "== DANE: Schlüssel des Wildcard-Zertifikats"
-check "Stand: tlsa, Zertifikat und Auslieferung passen" dane stand
-check "Zertifikat gelöscht, Caddy neu: neues Zertifikat, gleicher Schlüssel" dane ohne-zertifikat
-check "Erneuerung (Pebble 120 s): gleicher Schlüssel" dane erneuerung
-check "rotate-key prepare/activate: neuer Schlüssel nur bewusst" dane wechsel
-check "Idempotenz nach dem Schlüsselwechsel" idempotent
-
+# Vor Neustart und DANE: Der DANE-Teil lässt Pebble Zertifikate mit 120 s
+# Laufzeit ausstellen, die Stalwart als abgelaufen verwirft
 echo "== Mit havora-mail: Module über Stalwart, smtp ist Smarthost"
 check "havora-mail installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/mail/*.deb"
 answers 'd["mail"]={"log_level": "info", "dns_check": {"resolvers": ["127.0.1.53:53"]}}'
@@ -165,6 +150,25 @@ check "Modulkonto: fremder Absender abgewiesen" smtp_e2e foreign-sender
 check "Modulkonto: Anmeldung nur von 127.0.0.1 (nicht von $ip)" smtp_e2e remote-login "$ip"
 check "Neuladen von Stalwart legt keine neuen App-Passwörter an" sut "a=\$(cat /srv/hv/mail/smtp/vault) && systemctl --user -M hv-mail@ reload havora-mail-stalwart.service && test \"\$a\" = \"\$(cat /srv/hv/mail/smtp/vault)\""
 check "Idempotenz" idempotent
+
+echo "== Neustart"
+sut "systemctl reboot" 2>/dev/null
+check "Testserver wieder erreichbar" wait_sut
+check "rpool/hv entsperrt" sut "timeout 120 sh -c 'until test \$(zfs get -H -o value keystatus rpool/hv) = available; do sleep 3; done'"
+check "Alle Dienste healthy (≤ 7 min)" sut "timeout 420 sh -c 'until systemctl --user -M hv-mail@ is-active -q havora-mail-stalwart.service && systemctl --user -M hv-vault@ is-active -q havora-vault-vaultwarden.service && systemctl --user -M hv-identity@ is-active -q havora-identity-authelia.service && systemctl --user -M hv-proxy@ is-active -q havora-proxy-caddy.service; do sleep 5; done'"
+sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
+check "havora-ldap-e2e nach Neustart" id_e2e ldap-account e2e
+check "Nach Neustart: Dateiablage über Stalwart zum Smarthost (DKIM)" sh -c "s=\$(ssh $ssh_opts root@$ip 'python3 /root/smtp-e2e.py cloud-send pruefung@extern.example') && ssh $ssh_opts root@$ip \"python3 /root/smtp-e2e.py sink \$s 'Dateiablage <noreply@$domain>' dkim\""
+# Ausdruck des Wiederherstellungsschlüssels (ADR 0025) gehört nicht zu diesem Szenario
+check "Status ohne WARN/CRIT (außer Wiederherstellung, Mail-DNS/-Adressbuch)" sut "! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Wiederherstellung' -e 'Havora Mail' | grep -E '^[123] '"
+check "apply -n nach Neustart leer" idempotent
+
+echo "== DANE: Schlüssel des Wildcard-Zertifikats"
+check "Stand: tlsa, Zertifikat und Auslieferung passen" dane stand
+check "Zertifikat gelöscht, Caddy neu: neues Zertifikat, gleicher Schlüssel" dane ohne-zertifikat
+check "Erneuerung (Pebble 120 s): gleicher Schlüssel" dane erneuerung
+check "rotate-key prepare/activate: neuer Schlüssel nur bewusst" dane wechsel
+check "Idempotenz nach dem Schlüsselwechsel" idempotent
 
 if [ "$keep" != --keep ]; then
 	qm stop "$vmid" >/dev/null 2>&1
