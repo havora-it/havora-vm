@@ -1,15 +1,19 @@
 #!/bin/sh
 # Befehle für die Gegenseite werden bewusst lokal zusammengesetzt
 # shellcheck disable=SC2029,SC2086
-# E2E Minimal-Ausstattung mit vault: gemeinsames SMTP-Relay (smtp), alte
-# Felder mit Warnung, LDAP-Lesekonto eines Testmoduls (ldap_accounts),
-# DANE (Schlüssel des Wildcard-Zertifikats bleibt). Als root auf dem
-# Proxmox der Sandbox; Muster: run-e2e.sh von havora-vault.
+# E2E Minimal-Ausstattung mit vault und cloud: SMTP (smtp() von havora-core
+# 0.14.0) ohne havora-mail direkt über smtp, entfernte Felder als Fehler,
+# LDAP-Lesekonto eines Testmoduls (ldap_accounts), DANE (Schlüssel des
+# Wildcard-Zertifikats bleibt), zuletzt mit havora-mail: alle Module über
+# Stalwart (Konto je Modul, 127.0.0.1), Stalwart über smtp als Smarthost mit
+# DKIM. Als root auf dem Proxmox der Sandbox; Muster: run-e2e.sh von
+# havora-vault.
 #
 # Aufruf: run-smtp-ldap.sh <eingabe> [--keep]
 #   SKIP_SETUP=1: VM und Aufbau übernehmen (Fehlersuche)
 # <eingabe>: aus smtp-ldap/eingabe.sh (Pakete wie beim E2E von havora-vault,
-#   Testmodul oidctest aus havora-identity, mail-e2e.py und dane-e2e.sh)
+#   dazu havora-cloud und in mail/ havora-mail, Testmodul oidctest aus
+#   havora-identity, mail-e2e.py, smtp-e2e.py und dane-e2e.sh)
 set -u
 input=$(cd "$1" && pwd)
 keep=${2:-}
@@ -44,6 +48,7 @@ pc() { sut "E2E_DOMAIN=$domain bash /root/e2e/checks.sh $*"; }
 id_e2e() { sut "python3 /root/identity-e2e.py $*"; }
 mail() { sut "VAULT_ADDR=127.0.0.1 python3 /root/mail-e2e.py $*"; }
 dane() { sut "E2E_DOMAIN=$domain bash /root/dane-e2e.sh $*"; }
+smtp_e2e() { sut "python3 /root/smtp-e2e.py $*"; }
 answers() { sut "python3 -c 'import sys, yaml; p=\"/var/lib/havora/havora.yaml\"; d=yaml.safe_load(open(p)); $1; open(p, \"w\").write(yaml.safe_dump(d, allow_unicode=True, sort_keys=False))'"; }
 idempotent() { sut "havora apply -n | grep -qx 'Keine Änderungen.'"; }
 healthy() {
@@ -67,12 +72,13 @@ thp=$(infra "sudo tang-show-keys" | head -1)
 disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 sut "mkdir -p /root/e2e /usr/share/havora/modules/oidctest"
 scp $ssh_opts -q -r "$input"/* "root@$ip:/root/e2e/"
-sut "cp /root/e2e/sut-prepare.sh /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/vault-e2e.py /root/e2e/mail-e2e.py /root/e2e/dane-e2e.sh /root/ && cp /root/e2e/oidctest/module.yaml /usr/share/havora/modules/oidctest/"
+sut "cp /root/e2e/sut-prepare.sh /root/e2e/crowdsec-apt-source.sh /root/e2e/havora-thirdparty.asc /root/e2e/identity-e2e.py /root/e2e/smtp-sink.py /root/e2e/vault-e2e.py /root/e2e/mail-e2e.py /root/e2e/smtp-e2e.py /root/e2e/dane-e2e.sh /root/ && cp /root/e2e/oidctest/module.yaml /usr/share/havora/modules/oidctest/"
 check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
 check "Testnetz: Pebble, Knot, Namespace extern" pc testnetz
 sut "systemctl stop e2e-backend.service"
-# Testmodul oidctest (OIDC-Client, LDAP-Lesekonto havora-ldap-e2e)
-sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >>/root/secrets.yaml && sed -e 's/__TANG_THP__/$thp/' -e 's/^backup:/modules: {optional: [oidctest]}\nbackup:/' /root/e2e/havora.yaml >/root/havora.yaml"
+# Testmodul oidctest (OIDC-Client, LDAP-Lesekonto havora-ldap-e2e), dazu
+# havora-cloud ohne Office
+sut "printf 'smtp_password: e2e-platzhalter-smtp\n' >>/root/secrets.yaml && sed -e 's/__TANG_THP__/$thp/' -e 's/^backup:/modules: {optional: [oidctest, cloud]}\ncloud: {office: {edition: \"off\"}}\nbackup:/' /root/e2e/havora.yaml >/root/havora.yaml"
 check "Antwortdatei mit Wurzel der ACME-CA" pc antwortdatei
 check "Pakete installieren (dazu ldap-utils)" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/*.deb ldap-utils"
 sut "dpkg-query -W 'havora-*'" | sed 's/^/       Stand: /'
@@ -80,41 +86,36 @@ sut "dpkg-query -W 'havora-*'" | sed 's/^/       Stand: /'
 
 fi
 
-echo "== Einrichtung mit gemeinsamem smtp"
-check "validate ohne Warnung zu smtp" sh -c "! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -E ' (smtp|identity/authelia/smtp|vault/smtp):'"
+echo "== Ohne havora-mail: Module senden direkt über smtp"
+check "validate ohne Warnung zu smtp" sh -c "! ssh $ssh_opts root@$ip 'havora validate' 2>&1 | tee /dev/stderr | grep -E ' (smtp|identity/authelia/smtp|vault/smtp|cloud/smtp):'"
 check "havora apply" sut "havora apply"
 check "Idempotenz: apply -n leer" idempotent
 check "Samba, Authelia, SAMADCON healthy" healthy identity "samba authelia samadcon"
 check "Vaultwarden healthy" healthy vault vaultwarden
+check "OpenCloud healthy" healthy cloud opencloud
 check "Caddy healthy" healthy proxy caddy
 check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
-check "Status ohne WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
 sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 /root/smtp-sink" >/dev/null 2>&1
 check "Wurzel der Test-CA im Host, Vaultwarden neu gestartet" sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-vault@ restart havora-vault-vaultwarden.service"
 check "AD-Nutzer e2e-anna, e2e-bert" id_e2e users
 check "Authelia sendet über smtp (senders.identity)" mail authelia "'Anmeldung <sso@$domain>'"
 check "Passwortsafe sendet über smtp (Name Passwortsafe, noreply@<domain>)" mail vault "'Passwortsafe <noreply@$domain>'"
-check "vaultwarden.env: Relay aus smtp" sut "grep -qx '# SMTP-Relay aus smtp' /srv/hv/vault/vaultwarden.env && grep -qx 'SMTP_HOST=10.77.0.1' /srv/hv/vault/vaultwarden.env"
+check "vaultwarden.env, opencloud.env: Relay aus smtp, kein AddHost für mail" sut "grep -qx 'SMTP_HOST=10.77.0.1' /srv/hv/vault/vaultwarden.env && grep -qx 'NOTIFICATIONS_SMTP_HOST=10.77.0.1' /srv/hv/cloud/opencloud.env && ! grep -rq 'AddHost=mail' /etc/containers/systemd/users/"
+check "Dateiablage: Absender Dateiablage <noreply@$domain>, Zugang aus opencloud.env" sh -c "s=\$(ssh $ssh_opts root@$ip 'python3 /root/smtp-e2e.py cloud-send pruefung@extern.example') && ssh $ssh_opts root@$ip \"python3 /root/smtp-e2e.py sink \$s 'Dateiablage <noreply@$domain>'\""
 
-echo "== Alte Felder (identity.authelia.smtp, vault.smtp): Warnung, gelten weiter"
+echo "== Entfernte Felder: Fehler mit klarer Meldung"
 sut "cp /var/lib/havora/havora.yaml /root/havora.yaml.neu"
-answers 's=d.pop("smtp"); s.pop("senders"); d.setdefault("identity", {}).setdefault("authelia", {})["smtp"]=dict(s, sender="Alt-SSO <alt-sso@e2e.example.org>"); d.setdefault("vault", {})["smtp"]=dict(s, sender="Alt-Tresor <alt-vault@e2e.example.org>")'
-validate_warnings >"$out-warn.txt"
-sed 's/^/       /' "$out-warn.txt"
-check "validate: WARNUNG identity/authelia/smtp veraltet" grep -q '^WARNUNG identity/authelia/smtp: veraltet' "$out-warn.txt"
-check "validate: WARNUNG vault/smtp veraltet" grep -q '^WARNUNG vault/smtp: veraltet' "$out-warn.txt"
-check "validate: kein Hinweis 'kein SMTP-Relay'" sh -c "! grep -q 'kein SMTP-Relay' $out-warn.txt"
-check "apply mit alten Feldern" sut "havora apply"
-check "Checkmk: Konfiguration WARN (identity/authelia/smtp)" sut "/usr/lib/check_mk_agent/local/havora | grep -q '^1 \"Havora Konfiguration\".*identity/authelia/smtp'"
-check "Authelia sendet über identity.authelia.smtp" mail authelia "'Alt-SSO <alt-sso@$domain>'"
-check "Passwortsafe sendet über vault.smtp" mail vault "'Alt-Tresor <alt-vault@$domain>'"
-# Nur identity.authelia.smtp: Passwortsafe nimmt es (Name Passwortsafe)
-answers 'd["vault"].pop("smtp")'
-check "apply nur mit identity.authelia.smtp" sut "havora apply"
-check "Passwortsafe übernimmt identity.authelia.smtp" mail vault "'Passwortsafe <alt-sso@$domain>'"
+answers 's=dict(d["smtp"]); s.pop("senders"); d.setdefault("identity", {}).setdefault("authelia", {})["smtp"]=s; d.setdefault("vault", {})["smtp"]=s; d.setdefault("cloud", {})["smtp"]=s'
+ssh $ssh_opts "root@$ip" "havora validate" >"$out-alt.txt" 2>&1
+echo "Exit $?" >>"$out-alt.txt"
+sed 's/^/       /' "$out-alt.txt"
+for f in identity/authelia/smtp vault/smtp cloud/smtp; do
+	check "validate: FEHLER $f (gemeinsamer Abschnitt smtp)" grep -q "^FEHLER $f: entfernt: SMTP-Zugang nur noch im gemeinsamen Abschnitt smtp" "$out-alt.txt"
+done
+check "validate: Exit ungleich 0, keine Meldung zu additionalProperties" sh -c "! grep -qx 'Exit 0' $out-alt.txt && ! grep -q 'Additional properties' $out-alt.txt"
+check "apply bricht ab" sh -c "! ssh $ssh_opts root@$ip 'havora apply -n' >/dev/null 2>&1"
 sut "install -m 0600 /root/havora.yaml.neu /var/lib/havora/havora.yaml"
-check "Gemeinsames smtp zurück, apply, Status ohne WARN" sut "havora apply && ! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
-check "Idempotenz" idempotent
+check "Antwortdatei zurück, Idempotenz" idempotent
 
 echo "== LDAP-Lesekonto des Testmoduls oidctest (ldap_accounts)"
 check "Secret ldap_e2e (0600), Liste ldap-accounts (0600)" sut "test \$(stat -c %a /var/lib/havora/secrets/ldap_e2e) = 600 && test \"\$(stat -c '%a %U' /srv/hv/identity/ldap-accounts)\" = '600 hv-identity' && grep -q '^havora-ldap-e2e ' /srv/hv/identity/ldap-accounts"
@@ -143,6 +144,27 @@ check "Zertifikat gelöscht, Caddy neu: neues Zertifikat, gleicher Schlüssel" d
 check "Erneuerung (Pebble 120 s): gleicher Schlüssel" dane erneuerung
 check "rotate-key prepare/activate: neuer Schlüssel nur bewusst" dane wechsel
 check "Idempotenz nach dem Schlüsselwechsel" idempotent
+
+echo "== Mit havora-mail: Module über Stalwart, smtp ist Smarthost"
+check "havora-mail installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/mail/*.deb"
+answers 'd["mail"]={"log_level": "info", "dns_check": {"resolvers": ["127.0.1.53:53"]}}'
+check "havora apply (zweiter Durchlauf mit den App-Passwörtern)" sut "havora apply >/root/apply-mail.txt 2>&1; rc=\$?; tail -5 /root/apply-mail.txt; test \$rc = 0"
+check "Idempotenz: apply -n leer" idempotent
+check "Stalwart healthy" healthy mail "stalwart"
+check "Authelia healthy" healthy identity "authelia"
+check "Vaultwarden healthy (mit mail)" healthy vault vaultwarden
+check "OpenCloud healthy (mit mail)" healthy cloud opencloud
+check "App-Passwörter der Module (0600 hv-mail)" smtp_e2e accounts identity vault cloud
+check "Konfigurationen: mail.$domain:4587, eigenes Konto, AddHost" sut "grep -qx 'SMTP_HOST=mail.$domain' /srv/hv/vault/vaultwarden.env && grep -qx 'SMTP_PORT=4587' /srv/hv/vault/vaultwarden.env && grep -qx 'SMTP_USERNAME=havora-smtp-vault@$domain' /srv/hv/vault/vaultwarden.env && grep -qx 'NOTIFICATIONS_SMTP_USERNAME=havora-smtp-cloud@$domain' /srv/hv/cloud/opencloud.env && grep -q 'submission://mail.$domain:4587' /srv/hv/identity/authelia/configuration.yml && grep -rq 'AddHost=mail.$domain:169.254.1.3' /etc/containers/systemd/users/ && ! grep -rq '«secret:smtp_' /srv/hv/vault/vaultwarden.env /srv/hv/cloud/opencloud.env /srv/hv/identity/authelia/configuration.yml"
+check "Stalwart: Smarthost aus smtp (Route smarthost 10.77.0.1:1025)" sut "python3 -c 'import json,sys; o=[x for x in json.load(open(\"/srv/hv/mail/etc/plan.json\"))[\"objects\"] if x[\"object\"]==\"MtaRoute\"]; v=o[0][\"value\"]; sys.exit(not (v[\"host\"]==\"10.77.0.1\" and v[\"port\"]==1025 and v.get(\"authUsername\")==\"havora\"))'"
+since=$(sut "date +%s")
+check "Authelia sendet über Stalwart (Code im Postfach von e2e-bert)" sh -c "ssh $ssh_opts root@$ip 'VAULT_ADDR=127.0.0.1 python3 /root/mail-e2e.py authelia-trigger' && ssh $ssh_opts root@$ip \"python3 /root/smtp-e2e.py imap e2e-bert 'Anmeldung <sso@$domain>' $since\""
+check "Passwortsafe sendet über Stalwart zum Smarthost (Test-Mail nach außen)" mail vault "'Passwortsafe <noreply@$domain>'" pruefung@extern.example
+check "Dateiablage über Stalwart zum Smarthost, DKIM d=$domain" sh -c "s=\$(ssh $ssh_opts root@$ip 'python3 /root/smtp-e2e.py cloud-send pruefung@extern.example') && ssh $ssh_opts root@$ip \"python3 /root/smtp-e2e.py sink \$s 'Dateiablage <noreply@$domain>' dkim\""
+check "Modulkonto: fremder Absender abgewiesen" smtp_e2e foreign-sender
+check "Modulkonto: Anmeldung nur von 127.0.0.1 (nicht von $ip)" smtp_e2e remote-login "$ip"
+check "Neuladen von Stalwart legt keine neuen App-Passwörter an" sut "a=\$(cat /srv/hv/mail/smtp/vault) && systemctl --user -M hv-mail@ reload havora-mail-stalwart.service && test \"\$a\" = \"\$(cat /srv/hv/mail/smtp/vault)\""
+check "Idempotenz" idempotent
 
 if [ "$keep" != --keep ]; then
 	qm stop "$vmid" >/dev/null 2>&1

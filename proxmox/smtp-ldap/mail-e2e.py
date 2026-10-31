@@ -1,9 +1,15 @@
 #!/usr/bin/python3
-"""E2E: Mails von Authelia und Passwortsafe über das Relay (Test-SMTP).
+"""E2E: Mails von Authelia und Passwortsafe (Test-SMTP bzw. über Stalwart).
 
 Aufruf (als root auf dem Testserver, VAULT_ADDR=127.0.0.1):
   mail-e2e.py authelia <erwarteter From-Kopf>   Code per Mail für e2e-bert
-  mail-e2e.py vault <erwarteter From-Kopf>      Test-Mail der Admin-Seite
+  mail-e2e.py vault <erwarteter From-Kopf> [<empfänger>]
+                                                Test-Mail der Admin-Seite (Standard
+                                                admin.test@<domain>); mit Empfänger
+                                                außerhalb: über Stalwart zum Test-SMTP
+  mail-e2e.py authelia-trigger                  nur Code per Mail für e2e-bert anstoßen
+                                                (mit havora-mail: Zustellung im
+                                                Postfach, smtp-e2e.py imap)
 """
 import email
 import email.header
@@ -55,7 +61,13 @@ def authelia(expected):
     check(newest_after(since), expected, "Authelia (Einmal-Code an e2e-bert)")
 
 
-def vaultwarden(expected):
+def authelia_trigger():
+    session = identity.login("e2e-bert")
+    session.api("POST", "/api/user/session/elevation")
+    print("OK Einmal-Code für e2e-bert angefordert")
+
+
+def vaultwarden(expected, rcpt=None):
     base = f"https://{vault.host('vault')}"
     token = Path("/var/lib/havora/secrets/vault_admin_token").read_text().strip()
     browser = vault.Browser()
@@ -64,10 +76,10 @@ def vaultwarden(expected):
     if "VW_ADMIN" not in browser.cookies:
         fail("Anmeldung an /admin gescheitert")
     since = time.time() - 1
-    status, _, data = browser.request("POST", f"{base}/admin/test/smtp", {"email": f"admin.test@{vault.domain()}"})
+    status, _, data = browser.request("POST", f"{base}/admin/test/smtp", {"email": rcpt or f"admin.test@{vault.domain()}"})
     if status != 200:
         fail(f"Test-Mail: HTTP {status} {data[:200]!r}")
     check(newest_after(since), expected, "Passwortsafe (Test-Mail)")
 
 
-{"authelia": authelia, "vault": vaultwarden}[sys.argv[1]](sys.argv[2])
+{"authelia": authelia, "vault": vaultwarden, "authelia-trigger": authelia_trigger}[sys.argv[1]](*sys.argv[2:])
