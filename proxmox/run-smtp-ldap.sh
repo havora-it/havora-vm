@@ -2,7 +2,7 @@
 # Befehle für die Gegenseite werden bewusst lokal zusammengesetzt
 # shellcheck disable=SC2029,SC2086
 # E2E Minimal-Ausstattung mit vault und cloud: SMTP (smtp() von havora-core
-# 0.14.0) ohne havora-mail direkt über smtp, entfernte Felder als Fehler,
+# 0.13.2) ohne havora-mail direkt über smtp, entfernte Felder als Fehler,
 # LDAP-Lesekonto eines Testmoduls (ldap_accounts), DANE (Schlüssel des
 # Wildcard-Zertifikats bleibt), zuletzt mit havora-mail: alle Module über
 # Stalwart (Konto je Modul, 127.0.0.1), Stalwart über smtp als Smarthost mit

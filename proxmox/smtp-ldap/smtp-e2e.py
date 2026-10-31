@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""E2E: Wer sendet worüber (smtp() von havora-core 0.14.0).
+"""E2E: Wer sendet worüber (smtp() von havora-core 0.13.2).
 
 Ohne havora-mail senden die Module direkt über smtp (Test-SMTP auf
 10.77.0.1:1025), mit havora-mail über Stalwart (Konto havora-smtp-<modul>,
