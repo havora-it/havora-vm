@@ -10,6 +10,9 @@
 #   PORT: Port des HTTP-Servers für die Antwortdatei (Standard 8097)
 #   MEMORY, DISK: Arbeitsspeicher in MiB (Standard 6144) und Größe der
 #     Systemplatte in GiB (Standard 20)
+#   INSTALL_TIMEOUT: höchstens so viele Minuten auf das Ende der
+#     Installation warten (Standard 30; auf einem ausgelasteten Host
+#     reichten 10 nicht)
 set -eu
 vmid=$1
 ip=$2
@@ -66,11 +69,12 @@ qm create "$vmid" --name havora-e2e-bashclub-os --memory "${MEMORY:-6144}" --cor
 qm set "$vmid" --args "-kernel $work/vmlinuz -initrd $work/initrd.img -append '$cmdline'" >/dev/null
 qm start "$vmid"
 # Der Installer schaltet am Ende aus
-for _ in $(seq 120); do
+timeout_min=${INSTALL_TIMEOUT:-30}
+for _ in $(seq $((timeout_min * 12))); do
 	[ "$(qm status "$vmid" | cut -d' ' -f2)" = stopped ] && break
 	sleep 5
 done
-[ "$(qm status "$vmid" | cut -d' ' -f2)" = stopped ] || { echo "Installation nicht fertig (10 min)" >&2; exit 1; }
+[ "$(qm status "$vmid" | cut -d' ' -f2)" = stopped ] || { echo "Installation nicht fertig ($timeout_min min)" >&2; exit 1; }
 qm set "$vmid" --delete args >/dev/null
 qm set "$vmid" --ide2 none,media=cdrom --boot "order=scsi1" >/dev/null
 qm start "$vmid"
