@@ -87,6 +87,28 @@ wait-healthy)
 	cat /tmp/full-healthy.txt
 	exit 1
 	;;
+arc)
+	# arc <phase>: wirksame ARC-Grenzen wie in /etc/modprobe.d/havora-zfs.conf
+	# (storage.arc_min/arc_max): Modulparameter und c_min/c_max der arcstats;
+	# min immer unter max (sonst ignoriert ZFS den Deckel)
+	conf=/etc/modprobe.d/havora-zfs.conf
+	want_max=$(sed -n 's/.*zfs_arc_max=\([0-9]*\).*/\1/p' $conf)
+	want_min=$(sed -n 's/.*zfs_arc_min=\([0-9]*\).*/\1/p' $conf)
+	p_max=$(cat /sys/module/zfs/parameters/zfs_arc_max)
+	p_min=$(cat /sys/module/zfs/parameters/zfs_arc_min)
+	c_max=$(awk '/^c_max/ {print $3}' /proc/spl/kstat/zfs/arcstats)
+	c_min=$(awk '/^c_min/ {print $3}' /proc/spl/kstat/zfs/arcstats)
+	echo "MESSUNG ARC $2: Soll min ${want_min:+$(mib "$want_min")} max $(mib "$want_max") MiB; Parameter min $(mib "$p_min") max $(mib "$p_max") MiB; arcstats c_min $(mib "$c_min") c_max $(mib "$c_max") MiB; RAM $(free -m | awk '/^Mem:/ {print $2}') MiB"
+	rc=0
+	[ "$p_max" = "$want_max" ] && [ "$c_max" = "$want_max" ] || { echo "max wirkt nicht"; rc=1; }
+	if [ -n "$want_min" ]; then
+		[ "$p_min" = "$want_min" ] && [ "$c_min" = "$want_min" ] || { echo "min wirkt nicht"; rc=1; }
+	else
+		echo "zfs_arc_min nicht in $conf (havora-core < 0.15.1)"
+	fi
+	[ "$c_min" -lt "$c_max" ] || { echo "c_min nicht unter c_max"; rc=1; }
+	exit $rc
+	;;
 dkim-tools)
 	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y python3-dkim python3-nacl >/dev/null
 	;;

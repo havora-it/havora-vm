@@ -180,9 +180,9 @@ sut "havora-mail dns --check >/dev/null 2>&1"
 # nächster Lauf in 15 min): jetzt nachholen
 sut "havora-chat sync >/dev/null 2>&1; systemctl start havora-mail-addressbook.service havora-mail-blocklists.service >/dev/null 2>&1"
 check "Status ohne WARN/CRIT (außer Wiederherstellung)" status_ok
-# storage.arc_max: auto (1 GiB je TiB Pool, mindestens 1 GiB) muss im
-# laufenden System gelten, nicht erst in modprobe.d
-check "ARC-Deckel wirkt (c_max wie in havora-zfs.conf)" sut "w=\$(sed -n 's/.*zfs_arc_max=\([0-9]*\).*/\1/p' /etc/modprobe.d/havora-zfs.conf); c=\$(awk '/^c_max/ {print \$3}' /proc/spl/kstat/zfs/arcstats); echo \"MESSUNG ARC: Deckel \$((w / 1048576)) MiB, c_max \$((c / 1048576)) MiB\"; test \"\$w\" = \"\$c\""
+# storage.arc_min/arc_max (auto: RAM/32 bzw. 1 GiB je TiB Pool, mindestens
+# 1 GiB) müssen im laufenden System gelten, nicht nur in modprobe.d
+check "ARC-Grenzen wirken (zfs_arc_min/max, arcstats c_min/c_max wie in havora-zfs.conf)" fc arc "'nach Start'"
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
 check "Speicher nach dem Start" memory "nach Start"
@@ -320,7 +320,7 @@ check "Chat: Anmeldung und Nachricht nach Neustart" sh -c "ssh $ssh_opts root@$i
 check "TURN nach Neustart: Allocate über TLS 443" turn_ext allocate tls443 --peer 192.0.2.8
 s=$(now)
 check "Passwortsafe nach Neustart über Stalwart, DKIM" sh -c "ssh $ssh_opts root@$ip \"VAULT_ADDR=127.0.0.1 python3 /root/send-e2e.py vault 'Passwortsafe <noreply@$domain>' pruefung@extern.example\" && ssh $ssh_opts root@$ip 'python3 /root/e2e/full-e2e.py dkim Passwortsafe $s'"
-check "ARC-Deckel nach Neustart (c_max wie in havora-zfs.conf)" sut "w=\$(sed -n 's/.*zfs_arc_max=\([0-9]*\).*/\1/p' /etc/modprobe.d/havora-zfs.conf); c=\$(awk '/^c_max/ {print \$3}' /proc/spl/kstat/zfs/arcstats); echo \"MESSUNG ARC nach Neustart: Deckel \$((w / 1048576)) MiB, c_max \$((c / 1048576)) MiB\"; test \"\$w\" = \"\$c\""
+check "ARC-Grenzen nach Neustart (zfs_arc_min/max, c_min/c_max)" fc arc "'nach Neustart'"
 check "Speicher nach Neustart und Anmeldung" memory "nach Neustart"
 
 if [ "$keep" != --keep ]; then
