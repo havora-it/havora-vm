@@ -19,10 +19,10 @@
 #   <eingabe>: aus full/eingabe.sh (nur Testdateien)
 #   VMID, IP, MAC, PORT: Test-VM (Standard 9295, 10.91.0.195) und Port des
 #     Antwortdatei-Servers
-#   PULP: interne Adresse von havora-testing (Standard 192.168.221.6:8080).
-#     Das Testnetz 10.91.0.0/24 erreicht den Pulp nicht direkt (Firewall
-#     des Proxmox-Hosts); ein SSH-Tunnel vom Proxmox-Host reicht ihn als
-#     127.0.0.1:47080 an den Testserver durch (nur Test)
+#   HAVORA_APT: Quelle der Havora-Pakete (Standard havora-testing intern);
+#     das Testnetz erreicht sie nur über den apt-Cache der Infra-VM als
+#     HTTP-Proxy (APT_PROXY, Standard http://10.91.0.20:3142, nur für diesen
+#     Rechner)
 #   SKIP_SETUP=1: VM aus einem früheren Lauf (--keep) weiterverwenden, ab
 #     der Einrichtung (Fehlersuche)
 set -u
@@ -33,9 +33,8 @@ ip=${IP:-10.91.0.195}
 mac=${MAC:-52:54:00:91:01:95}
 infra=10.91.0.20
 domain=e2e.example.org
-pulp=${PULP:-192.168.221.6:8080}
-havora_apt=http://127.0.0.1:47080/pulp/content/havora/testing
-tunnel=""
+havora_apt=${HAVORA_APT:-http://192.168.221.6:8080/pulp/content/havora/testing}
+apt_proxy=${APT_PROXY:-http://10.91.0.20:3142}
 packages="havora-host havora-firewall havora-crowdsec havora-identity havora-proxy havora-vault havora-antivirus havora-db havora-mail havora-cloud havora-chat havora-turn"
 failed=0
 out=/tmp/e2e-full-$vmid
@@ -118,19 +117,6 @@ nmap_extern() {
 		echo \"\$udp\" | grep -Eq '7882/open' || { echo 'UDP 7882 (LiveKit) nicht offen'; rc=1; }
 		exit \$rc"
 }
-# SSH-Tunnel zum Pulp (127.0.0.1:47080 auf dem Testserver)
-tunnel_up() {
-	tunnel_down
-	ssh $ssh_opts -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -N -R "47080:$pulp" "root@$ip" &
-	tunnel=$!
-	sleep 3
-}
-tunnel_down() {
-	[ -z "$tunnel" ] || kill "$tunnel" 2>/dev/null
-	tunnel=""
-	return 0
-}
-trap tunnel_down EXIT
 # Zeit vom Neustart bis alle Container healthy (vom Proxmox-Host gemessen)
 reboot_healthy() {
 	start=$1
@@ -151,7 +137,6 @@ if [ -z "${SKIP_SETUP:-}" ]; then
 	MEMORY=16384 DISK=40 PORT=${PORT:-8195} sh "$input/bashclub-os-sut.sh" "$vmid" "$ip" "$mac" || { echo "Installation gescheitert"; exit 1; }
 	wait_sut || { echo "Testserver nicht erreichbar"; exit 1; }
 
-	tunnel_up
 	thp=$(infra "sudo tang-show-keys" | head -1)
 	disk=$(sut "ls /dev/disk/by-id/ | grep -m1 'drive-scsi1$'")
 	sut "mkdir -p /root/e2e"
@@ -159,20 +144,18 @@ if [ -z "${SKIP_SETUP:-}" ]; then
 	sut "cd /root/e2e && cp crowdsec-apt-source.sh havora-thirdparty.asc identity-e2e.py smtp-sink.py vault-e2e.py send-e2e.py smtp-e2e.py mail-e2e.py cloud-e2e.py chat-e2e.py /root/"
 	sut "cat /root/e2e/staende.txt" | sed 's/^/       Stand: /'
 	check "Installer-Ersatz (rpool/hv, Tang, Test-Registry)" sut "sh /root/e2e/sut-prepare.sh /dev/disk/by-id/$disk http://$infra $thp $infra"
-	check "Paketquellen: havora-testing ($havora_apt), apt.bashclub.org testing" sut "sh /root/e2e/quelle.sh $havora_apt"
+	check "Paketquellen: havora-testing ($havora_apt), apt.bashclub.org testing" sut "APT_PROXY=$apt_proxy sh /root/e2e/quelle.sh $havora_apt"
 	check "Testnetz: Pebble, Knot, Namespaces extern und lan" mc testnetz
 	check "Testnetz: DNSSEC für $domain (Knot)" sut "E2E_DOMAIN=$domain bash /root/e2e/e2e-extra.sh testnetz2"
 	sut "sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
 	check "Antwortdatei mit Wurzel der ACME-CA" mc antwortdatei
 	check "Pakete aus havora-testing installieren" sut_long "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages"
-	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -q '127.0.0.1:47080' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
+	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -qF '$havora_apt' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
 	sut "dpkg-query -W 'havora-*' 'crowdsec*' 'bashclub-*'" | sed 's/^/       Stand: /'
 	# Images mit caddy-l4 bzw. coturn liegen wie im E2E von havora-turn unter
 	# turn-e2e/ in der Test-Registry (policy.json kommt mit havora-host)
 	check "Test-Images havora-proxy/caddy (caddy-l4), havora-turn/coturn" sut "sh /root/e2e/turn-images.sh override"
 	check "Werkzeuge für die DKIM-Prüfung (python3-dkim)" fc dkim-tools
-	# Tunnel nur für die Installation (127.0.0.1:47080 bleibt danach frei)
-	tunnel_down
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 fi
 
