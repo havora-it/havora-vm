@@ -42,7 +42,8 @@ def fail(text):
 
 
 def domain():
-    return Path("/var/lib/havora/havora.yaml").read_text().split("primary:", 1)[1].split()[0].strip("'\"")
+    import yaml
+    return yaml.safe_load(Path("/var/lib/havora/havora.yaml").read_text())["domain"]["primary"]
 
 
 def env(path):
