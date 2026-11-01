@@ -175,6 +175,46 @@ def audit_entries(action):
         return [e for e in map(json.loads, filter(str.strip, f)) if e.get("action") == action]
 
 
+def step_samadcon_reserved():
+    """SAMADCON 0.6.27 (havora-identity: SAMADCON_RESERVED_*, SAMADCON_PROTECTED_OUS): havora-* abgewiesen, Havora-System nur lesbar."""
+    user = "e2e-anna"
+    ou = f"OU=Havora-System,{ie.base_dn()}"
+    anna = ie.second_factor(user)
+    status, data = samadcon(anna, "POST", "/api/v1/auth/login",
+                            {"username": user, "password": ie.state()["users"][user]})
+    if status != 200:
+        fail(f"SAMADCON-Anmeldung {user}: HTTP {status} {data[:300]!r}")
+    anna.csrf = json.loads(data)["csrf_token"]
+    before = ie.samba("user", "list").lower()
+    for name in ("havora-test", "Havora-Test2", "havora"):
+        status, data = samadcon(anna, "POST", "/api/v1/users",
+                                {"parent_dn": f"CN=Users,{ie.base_dn()}", "sam_account_name": name,
+                                 "password": ie.new_password(), "enabled": True})
+        if status < 400 or b"reserved_name" not in data:
+            fail(f"Nutzer {name} über SAMADCON: HTTP {status} {data[:300]!r}, erwartet reserved_name")
+        if name.lower() in ie.samba("user", "list").lower().split():
+            fail(f"{name} steht trotzdem im AD")
+    print("OK SAMADCON weist havora-test, Havora-Test2 und havora ab (reserved_name)")
+    # Geschützte OU: nichts darin anlegen bzw. ändern
+    status, data = samadcon(anna, "POST", "/api/v1/users",
+                            {"parent_dn": ou, "sam_account_name": "e2e-in-ou", "password": ie.new_password(),
+                             "enabled": True})
+    if status < 400 or b"protected_ou" not in data:
+        fail(f"Nutzer in {ou} über SAMADCON: HTTP {status} {data[:300]!r}, erwartet protected_ou")
+    placeholders = [line for line in ie.samba("user", "list").split() if line.lower() == "havora-admin"]
+    if placeholders:
+        dn = f"CN=havora-admin,{ou}"
+        status, data = samadcon(anna, "POST", "/api/v1/users/password?" + urllib.parse.urlencode({"dn": dn}),
+                                {"password": ie.new_password(), "must_change": False})
+        if status < 400 or b"protected_ou" not in data:
+            fail(f"Passwort des Platzhalters über SAMADCON: HTTP {status} {data[:300]!r}, erwartet protected_ou")
+        print("OK SAMADCON ändert den Platzhalter havora-admin nicht (protected_ou)")
+    if ie.samba("user", "list").lower() != before:
+        fail("Nutzerliste im AD hat sich geändert")
+    print(f"OK SAMADCON legt in {ou} nichts an (protected_ou)")
+    samadcon(anna, "POST", "/api/v1/auth/logout")
+
+
 def step_samadcon_sso():
     """SAMADCON über Caddy nach Authelia: Header-Fälschung, Verwaltung, Abmelden, nur intern."""
     user, new_user = "e2e-anna", "e2e-samadcon"
@@ -278,7 +318,8 @@ def step_reachable():
 
 def main():
     steps = {"discovery": step_discovery, "headers": step_headers, "admin-extern": step_admin_extern,
-             "admin-intern": step_admin_intern, "samadcon-sso": step_samadcon_sso, "bruteforce": step_bruteforce, "reachable": step_reachable,
+             "admin-intern": step_admin_intern, "samadcon-sso": step_samadcon_sso,
+             "samadcon-reserved": step_samadcon_reserved, "bruteforce": step_bruteforce, "reachable": step_reachable,
              # Schritte aus identity-e2e.py, hier über Caddy
              "users": ie.step_users, "totp": ie.step_totp, "totp-bert": lambda: ie.step_totp("e2e-bert"),
              "oidc": ie.step_oidc,
