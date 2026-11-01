@@ -58,9 +58,15 @@ wait_sut() {
 	return 1
 }
 idempotent() { sut "havora apply -n | grep -qx 'Keine Änderungen.'"; }
-# require_sso <True|False>: Befehl, der identity.samadcon.require_sso in der Antwortdatei setzt
+# require_sso False: identity.samadcon.require_sso in der Antwortdatei
+# abschalten (Original nach /root/havora.yaml.vor-notfall); require_sso True:
+# Original zurück (Vorgabe true, Format bleibt für spätere sed-Prüfungen)
 require_sso() {
-	echo "python3 -c 'import yaml; p=\"/var/lib/havora/havora.yaml\"; d=yaml.safe_load(open(p)); d.setdefault(\"identity\", {}).setdefault(\"samadcon\", {})[\"require_sso\"]=$1; open(p, \"w\").write(yaml.safe_dump(d, allow_unicode=True, sort_keys=False))'"
+	if [ "$1" = False ]; then
+		echo "cp -p /var/lib/havora/havora.yaml /root/havora.yaml.vor-notfall && python3 -c 'import yaml; p=\"/var/lib/havora/havora.yaml\"; d=yaml.safe_load(open(p)); d.setdefault(\"identity\", {}).setdefault(\"samadcon\", {})[\"require_sso\"]=False; open(p, \"w\").write(yaml.safe_dump(d, allow_unicode=True, sort_keys=False))'"
+	else
+		echo "cp -p /root/havora.yaml.vor-notfall /var/lib/havora/havora.yaml"
+	fi
 }
 # Client im zweiten internen Netz: Netz-Namespace auf dem Proxmox-Host, per
 # veth an vmbr1 (nur für die Dauer des Tests)
