@@ -227,7 +227,10 @@ def step_samadcon_sso():
     created = [e for e in audit_entries("user.create") if (e.get("target") or "").lower() == dn.lower()]
     if not created or created[-1].get("idp_user") != user or created[-1].get("result") != "ok":
         fail(f"Audit-Log user.create: {created[-1:]!r}")
-    print(f"OK Audit-Log: user.create von {created[-1].get('actor')}, idp_user {created[-1]['idp_user']}")
+    if SOURCE and created[-1].get("client_ip") != SOURCE:
+        fail(f"Audit-Log client_ip {created[-1].get('client_ip')!r}, erwartet {SOURCE} (Proxy nicht vertraut?)")
+    print(f"OK Audit-Log: user.create von {created[-1].get('actor')}, idp_user {created[-1]['idp_user']}, "
+          f"client_ip {created[-1].get('client_ip')}")
     # Abmelden: Sitzung in SAMADCON weg, Authelia bleibt angemeldet
     status, _ = samadcon(anna, "POST", "/api/v1/auth/logout")
     if status not in (200, 204):
