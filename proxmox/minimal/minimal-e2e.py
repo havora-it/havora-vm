@@ -190,11 +190,13 @@ def step_samadcon_reserved():
         status, data = samadcon(anna, "POST", "/api/v1/users",
                                 {"parent_dn": f"CN=Users,{ie.base_dn()}", "sam_account_name": name,
                                  "password": ie.new_password(), "enabled": True})
-        if status < 400 or b"reserved_name" not in data:
-            fail(f"Nutzer {name} über SAMADCON: HTTP {status} {data[:300]!r}, erwartet reserved_name")
+        # havora gibt es als Platzhalter: SAMADCON prüft "Name vergeben" vor "reserviert"
+        expected = (b"reserved_name", b"sam_account_name_taken") if name == "havora" else (b"reserved_name",)
+        if status < 400 or not any(e in data for e in expected):
+            fail(f"Nutzer {name} über SAMADCON: HTTP {status} {data[:300]!r}, erwartet {' bzw. '.join(e.decode() for e in expected)}")
         if name.lower() in ie.samba("user", "list").lower().split():
             fail(f"{name} steht trotzdem im AD")
-    print("OK SAMADCON weist havora-test, Havora-Test2 und havora ab (reserved_name)")
+    print("OK SAMADCON weist havora-test, Havora-Test2 (reserved_name) und havora (Platzhalter) ab")
     # Geschützte OU: nichts darin anlegen bzw. ändern
     status, data = samadcon(anna, "POST", "/api/v1/users",
                             {"parent_dn": ou, "sam_account_name": "e2e-in-ou", "password": ie.new_password(),

@@ -285,7 +285,12 @@ realm-fest)
 	grep -qF "FEHLER identity/realm: $msg" /tmp/e2e-realm.txt || exit 1
 	grep -qF "Realm eingerichtet $realm (sam.ldb)" /tmp/e2e-realm.txt || exit 1
 	# Realm ausdrücklich geändert, Domain gleich
-	sed "s/^identity:\$/identity:\\n  realm: dc.$domain/" "$live" >/root/havora-realm.yaml
+	# Abschnitt identity fehlt in der Antwortdatei der Minimal-Ausstattung meist
+	if grep -q '^identity:$' "$live"; then
+		sed "s/^identity:\$/identity:\\n  realm: dc.$domain/" "$live" >/root/havora-realm.yaml
+	else
+		{ cat "$live"; printf 'identity:\n  realm: dc.%s\n' "$domain"; } >/root/havora-realm.yaml
+	fi
 	grep -q "realm: dc.$domain" /root/havora-realm.yaml || { echo "Realm nicht eingefügt"; exit 1; }
 	rc=0
 	havora validate -c /root/havora-realm.yaml >/tmp/e2e-realm2.txt 2>&1 || rc=$?
