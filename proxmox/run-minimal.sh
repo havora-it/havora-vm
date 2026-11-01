@@ -58,6 +58,10 @@ wait_sut() {
 	return 1
 }
 idempotent() { sut "havora apply -n | grep -qx 'Keine Änderungen.'"; }
+# require_sso <True|False>: Befehl, der identity.samadcon.require_sso in der Antwortdatei setzt
+require_sso() {
+	echo "python3 -c 'import yaml; p=\"/var/lib/havora/havora.yaml\"; d=yaml.safe_load(open(p)); d.setdefault(\"identity\", {}).setdefault(\"samadcon\", {})[\"require_sso\"]=$1; open(p, \"w\").write(yaml.safe_dump(d, allow_unicode=True, sort_keys=False))'"
+}
 # Client im zweiten internen Netz: Netz-Namespace auf dem Proxmox-Host, per
 # veth an vmbr1 (nur für die Dauer des Tests)
 lan2_up() {
@@ -127,6 +131,16 @@ echo "== Verwaltung admin.$domain (SAMADCON) nur intern"
 check "Von außen: 403, auch mit 2FA" mc e2e extern 192.0.2.8 admin-extern
 check "Aus internal_networks (lan): Anmeldung, SAMADCON nur für Admins" mc e2e lan 172.31.99.7 admin-intern
 check "Von der Infra-VM (10.91.0.20, intern): 302 zur Anmeldung" infra "curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --resolve admin.$domain:443:$ip https://admin.$domain/ | grep -q '^302 https://sso.$domain/'"
+check "SAMADCON über Authelia (lan): Header-Fälschung, Nutzer anlegen, Passwort zurücksetzen, Audit, Abmelden, 9443 zu" mc e2e lan 172.31.99.7 samadcon-sso
+check "SAMADCON direkt auf 127.0.0.1:9443: nur mit Remote-User (require_sso)" sut "python3 /root/e2e/identity-e2e.py samadcon"
+echo "== Notfallweg SAMADCON ohne Authelia (identity.samadcon.require_sso)"
+check "require_sso: false, apply" sut "$(require_sso False) && havora apply"
+check "SAMADCON wieder healthy" sut "timeout 300 sh -c 'until bash /root/e2e/checks.sh healthy; do sleep 10; done'"
+check "Anmeldung direkt ohne Authelia möglich" sut "python3 /root/e2e/identity-e2e.py samadcon-without-sso"
+check "require_sso: true, apply" sut "$(require_sso True) && havora apply"
+check "SAMADCON wieder healthy" sut "timeout 300 sh -c 'until bash /root/e2e/checks.sh healthy; do sleep 10; done'"
+check "Anmeldung direkt wieder nur mit Remote-User" sut "python3 /root/e2e/identity-e2e.py samadcon"
+check "Idempotenz danach" idempotent
 
 echo "== Firewall"
 check "nmap von außen: nur 80/443 (TCP), UDP nichts offen" mc nmap
@@ -168,6 +182,7 @@ check "apply -n nach Neustart leer" idempotent
 check "Anmeldung mit TOTP über Caddy (Zertifikat und SQLite erhalten)" mc e2e extern 192.0.2.8 login
 check "OIDC-Discovery nach Neustart" mc e2e extern 192.0.2.8 discovery
 check "admin intern nach Neustart" mc e2e lan 172.31.99.7 admin-intern
+check "SAMADCON über Authelia nach Neustart" mc e2e lan 172.31.99.7 samadcon-sso
 check "Samba über die zweite Netzwerkkarte nach Neustart" lan2_samba
 check "CrowdSec nach Neustart aktiv" cs dienste
 

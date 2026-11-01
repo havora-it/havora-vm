@@ -22,6 +22,7 @@ import socket
 import ssl
 import sys
 import time
+import urllib.parse
 
 spec = importlib.util.spec_from_file_location(
     "ie", os.path.join(os.path.dirname(os.path.abspath(__file__)), "identity-e2e.py"))
@@ -152,6 +153,98 @@ def step_admin_intern():
     print("OK admin intern: e2e-bert (keine Admin-Gruppe) 403")
 
 
+def samadcon(session, method, path, body=None, headers=None):
+    """Anfrage an SAMADCON über Caddy (admin.<domain>), Cookies von Authelia und SAMADCON."""
+    h = {"Content-Type": "application/json"}
+    if getattr(session, "csrf", None):
+        h["X-CSRF-Token"] = session.csrf
+    h.update(headers or {})
+    response, data = https(method, f"admin.{ie.domain()}", path, json.dumps(body) if body is not None else None,
+                           h, session.cookies)
+    for name, value in response.getheaders():
+        if name.lower() == "set-cookie":
+            key, _, rest = value.partition("=")
+            session.cookies[key] = rest.split(";", 1)[0]
+    return response.status, data
+
+
+def audit_entries(action):
+    """Einträge des Audit-Logs von SAMADCON (Host: /srv/hv/identity/samadcon/logs) zu <action>."""
+    path = "/srv/hv/identity/samadcon/logs/audit.jsonl"
+    with open(path) as f:
+        return [e for e in map(json.loads, filter(str.strip, f)) if e.get("action") == action]
+
+
+def step_samadcon_sso():
+    """SAMADCON über Caddy nach Authelia: Header-Fälschung, Verwaltung, Abmelden, nur intern."""
+    user, new_user = "e2e-anna", "e2e-samadcon"
+    dn = f"CN={new_user},CN=Users,{ie.base_dn()}"
+    try:
+        ie.samba("user", "delete", new_user)
+    except Exception:
+        pass
+    # Admin-Gruppe fehlt: schon die Anmeldung an SAMADCON kommt nicht durch Authelia
+    bert = ie.second_factor("e2e-bert")
+    status, _ = samadcon(bert, "POST", "/api/v1/auth/login",
+                         {"username": "e2e-bert", "password": ie.state()["users"]["e2e-bert"]})
+    if status != 403:
+        fail(f"e2e-bert (keine Admin-Gruppe) an der SAMADCON-API: HTTP {status}, erwartet 403")
+    print("OK e2e-bert (keine Admin-Gruppe): SAMADCON-API über Caddy 403")
+    # Gefälschter Remote-User vom Browser: Caddy ersetzt ihn durch den von Authelia
+    anna = ie.second_factor(user)
+    status, data = samadcon(anna, "POST", "/api/v1/auth/login",
+                            {"username": user, "password": ie.state()["users"][user]},
+                            {"Remote-User": "e2e-mallory", "X-Samadcon-Idp-User": "e2e-mallory"})
+    if status != 200:
+        fail(f"SAMADCON-Anmeldung {user} über Caddy: HTTP {status} {data[:300]!r}")
+    answer = json.loads(data)
+    anna.csrf = answer["csrf_token"]
+    if answer.get("idp_user") != user:
+        fail(f"idp_user {answer.get('idp_user')!r}, erwartet {user} (gefälschter Header durchgekommen?)")
+    print(f"OK SAMADCON über Authelia (Passwort + TOTP), dann AD-Konto: {answer.get('principal')}, "
+          f"idp_user {answer['idp_user']} (gefälschter Remote-User verworfen)")
+    status, data = samadcon(anna, "GET", "/api/v1/auth/session")
+    if status != 200 or json.loads(data).get("idp_user") != user:
+        fail(f"Sitzung: HTTP {status} {data[:200]!r}")
+    # Verwaltung: Nutzer anlegen, Passwort zurücksetzen
+    first = ie.new_password()
+    status, data = samadcon(anna, "POST", "/api/v1/users",
+                            {"parent_dn": f"CN=Users,{ie.base_dn()}", "sam_account_name": new_user,
+                             "password": first, "enabled": True})
+    if status != 200:
+        fail(f"Nutzer anlegen: HTTP {status} {data[:300]!r}")
+    if new_user not in ie.samba("user", "list"):
+        fail(f"{new_user} fehlt im AD")
+    print(f"OK Nutzer {new_user} über SAMADCON angelegt (samba-tool user list)")
+    second = ie.new_password()
+    status, data = samadcon(anna, "POST", "/api/v1/users/password?" + urllib.parse.urlencode({"dn": dn}),
+                            {"password": second, "must_change": False})
+    if status != 200:
+        fail(f"Passwort zurücksetzen: HTTP {status} {data[:300]!r}")
+    if not ie.firstfactor_ok(new_user, second) or ie.firstfactor_ok(new_user, first):
+        fail("neues Passwort gilt nicht bzw. altes gilt noch (Bind über Authelia)")
+    print("OK Passwort über SAMADCON zurückgesetzt: neues gilt, altes nicht (Bind über Authelia)")
+    created = [e for e in audit_entries("user.create") if (e.get("target") or "").lower() == dn.lower()]
+    if not created or created[-1].get("idp_user") != user or created[-1].get("result") != "ok":
+        fail(f"Audit-Log user.create: {created[-1:]!r}")
+    print(f"OK Audit-Log: user.create von {created[-1].get('actor')}, idp_user {created[-1]['idp_user']}")
+    # Abmelden: Sitzung in SAMADCON weg, Authelia bleibt angemeldet
+    status, _ = samadcon(anna, "POST", "/api/v1/auth/logout")
+    if status not in (200, 204):
+        fail(f"Abmelden: HTTP {status}")
+    status, data = samadcon(anna, "GET", "/api/v1/auth/session")
+    if status != 401 or b"error" not in data:
+        fail(f"nach dem Abmelden: HTTP {status} {data[:200]!r}, erwartet 401 von SAMADCON")
+    print("OK Abmelden: SAMADCON-Sitzung beendet (401), Anmeldung bei Authelia gilt weiter")
+    # Am Proxy vorbei: Port 9443 von hier (lan) nicht erreichbar
+    try:
+        socket.create_connection((CONNECT, 9443), 5, (SOURCE, 0) if SOURCE else None).close()
+        fail(f"SAMADCON direkt auf {CONNECT}:9443 erreichbar")
+    except OSError as e:
+        print(f"OK SAMADCON direkt ({CONNECT}:9443) nicht erreichbar: {type(e).__name__}")
+    ie.samba("user", "delete", new_user)
+
+
 def step_bruteforce(count="30"):
     """Falsche Passwörter an /api/firstfactor (über Caddy); Antworten zählen."""
     d = ie.domain()
@@ -182,7 +275,7 @@ def step_reachable():
 
 def main():
     steps = {"discovery": step_discovery, "headers": step_headers, "admin-extern": step_admin_extern,
-             "admin-intern": step_admin_intern, "bruteforce": step_bruteforce, "reachable": step_reachable,
+             "admin-intern": step_admin_intern, "samadcon-sso": step_samadcon_sso, "bruteforce": step_bruteforce, "reachable": step_reachable,
              # Schritte aus identity-e2e.py, hier über Caddy
              "users": ie.step_users, "totp": ie.step_totp, "totp-bert": lambda: ie.step_totp("e2e-bert"),
              "oidc": ie.step_oidc,
