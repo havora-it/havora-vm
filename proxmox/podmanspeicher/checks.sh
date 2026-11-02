@@ -125,7 +125,7 @@ healthy)
 	python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
-bad = [f"{c[\"service\"]}-{c[\"component\"]}: {c[\"active_state\"]}/{c[\"health\"]}" for c in doc["containers"]
+bad = ["%s-%s: %s/%s" % (c["service"], c["component"], c["active_state"], c["health"]) for c in doc["containers"]
        if not c.get("oneshot") and (c["active_state"] != "active" or c["health"] not in (None, "healthy"))]
 storage = [c for c in doc["checks"] if c["id"] == "storage"]
 print("MESSUNG Podman-Speicher:", storage[0]["text"] if storage else "keine Prüfung")
