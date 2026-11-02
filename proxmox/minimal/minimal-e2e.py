@@ -194,7 +194,8 @@ def step_samadcon_reserved():
         expected = (b"reserved_name", b"sam_account_name_taken") if name == "havora" else (b"reserved_name",)
         if status < 400 or not any(e in data for e in expected):
             fail(f"Nutzer {name} über SAMADCON: HTTP {status} {data[:300]!r}, erwartet {' bzw. '.join(e.decode() for e in expected)}")
-        if name.lower() in ie.samba("user", "list").lower().split():
+        # havora steht als Platzhalter schon vorher im AD
+        if name.lower() in ie.samba("user", "list").lower().split() and name.lower() not in before.split():
             fail(f"{name} steht trotzdem im AD")
     print("OK SAMADCON weist havora-test, Havora-Test2 (reserved_name) und havora (Platzhalter) ab")
     # Geschützte OU: nichts darin anlegen bzw. ändern

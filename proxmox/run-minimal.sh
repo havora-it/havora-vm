@@ -172,6 +172,7 @@ mc entsperren 192.0.2.7 >/dev/null 2>&1
 check "CrowdSec-Status grün" cs status
 
 echo "== Status"
+check "Wiederherstellungsschlüssel ausdrucken und bestätigen" mc recovery-ausdruck
 check "havora status, --checkmk, --json grün" mc status-gruen
 sut "havora status" >"$out-status.txt" 2>&1
 sed 's/^/       /' "$out-status.txt"
