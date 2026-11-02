@@ -61,4 +61,16 @@ cat >/etc/containers/registries.conf.d/99-e2e.conf <<C
 location = "registry.havora-it.de"
 insecure = true
 C
+# Nur Test: Signatur-Ablage auch unter den Adressen der Test-Registry, falls
+# sie als Spiegel eingetragen wird (havora-host liefert nur
+# registry.havora-it.de, ADR 0019)
+mkdir -p /etc/containers/registries.d
+cat >/etc/containers/registries.d/99-e2e.yaml <<Y
+# Nur E2E-Test (freehold-vm): Test-Registry
+docker:
+  10.91.0.20:
+    use-sigstore-attachments: true
+  192.168.200.20:
+    use-sigstore-attachments: true
+Y
 echo "vorbereitet: rpool/hv (Tang $tang_url), /var/lib/havora, Test-Registry $registry_ip"
