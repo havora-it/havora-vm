@@ -116,4 +116,30 @@ dkim-tools)
 	echo "unbekannte Prüfung: $1" >&2
 	exit 2
 	;;
+reserved-mail)
+	# reserved-mail <domain>: Stalwart kennt havora-x@<domain> nicht (AD-Konto
+	# e2e-havx mit dieser Mail aus identity-e2e.py reserved-conflict;
+	# ldap_user_filter in filterRecipient), anna@ bzw. e2e-anna@ zur Kontrolle schon
+	python3 - "$2" <<'PY'
+import smtplib, sys
+domain = sys.argv[1]
+s = smtplib.SMTP("127.0.0.1", 25, timeout=30)
+s.ehlo("e2e.test")
+s.mail("<>")
+code_x, text_x = s.rcpt(f"havora-x@{domain}")
+s.rset()
+s.mail("<>")
+code_a, _ = s.rcpt(f"e2e-anna@{domain}")
+s.quit()
+print(f"RCPT havora-x@{domain}: {code_x} {text_x.decode(errors='replace')[:120]}")
+print(f"RCPT e2e-anna@{domain}: {code_a}")
+if code_a != 250:
+    sys.exit("Kontrolle e2e-anna@ nicht angenommen")
+if code_x < 500:
+    sys.exit("havora-x@ angenommen: Stalwart liest das AD-Konto (ldap_user_filter fehlt?)")
+print(f"OK Stalwart kennt havora-x@{domain} nicht ({code_x}), e2e-anna@ schon")
+PY
+	ldbsearch_mail=$(havora-samba-exec ldbsearch -H /var/lib/samba/private/sam.ldb "(mail=havora-x@$2)" sAMAccountName | grep -c '^sAMAccountName')
+	[ "$ldbsearch_mail" = 1 ] || { echo "AD-Konto mit havora-x@$2 fehlt (Reihenfolge der Prüfungen?)"; exit 1; }
+	;;
 esac

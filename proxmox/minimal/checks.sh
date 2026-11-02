@@ -130,6 +130,20 @@ if missing:
     print("nicht healthy:", sorted(missing))
     sys.exit(1)'
 	;;
+recovery-ausdruck)
+	# Ausdruck des Wiederherstellungsschlüssels wie beim Kunden (ADR 0025):
+	# PDF in tmpfs, Zeilen abtippen (pdftotext), verify; sonst bleibt
+	# "Havora Wiederherstellung" auf WARN
+	command -v pdftotext >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -qq -y poppler-utils >/dev/null
+	pdf=/dev/shm/e2e-ausdruck.pdf
+	rm -f "$pdf" /dev/shm/e2e-zeilen
+	havora recovery print -o "$pdf" || exit 1
+	pdftotext -layout "$pdf" - | sed -nE 's/^ *[1-4] +(([0-9a-f]{4} +){3}[0-9a-f]{4}) +([0-9a-f]{2}) *$/\1 \3/p' >/dev/shm/e2e-zeilen
+	rc=0
+	havora recovery verify --code-file /dev/shm/e2e-zeilen || rc=1
+	rm -f "$pdf" /dev/shm/e2e-zeilen
+	exit $rc
+	;;
 status-gruen)
 	# havora status, --checkmk und --json ohne WARN/CRIT
 	havora status >/tmp/e2e-status.txt || { cat /tmp/e2e-status.txt; exit 1; }
@@ -186,7 +200,13 @@ forward-drop)
 	exit $rc
 	;;
 erfassung)
-	# Caddy (Journal von hv-proxy) und sshd werden zerlegt
+	# Caddy (Journal von hv-proxy) und sshd werden zerlegt. Eigene Zugriffe
+	# auf Caddy: Die Metriken der Engine zählen erst seit ihrem letzten
+	# Start, frühere Zugriffe reichen nicht immer
+	for i in 1 2 3; do
+		ip netns exec lan curl -sk -o /dev/null --max-time 5 --resolve "sso.$domain:443:172.31.99.1" \
+			"https://sso.$domain/e2e-erfassung$i" || true
+	done
 	for i in 1 2 3; do
 		ip netns exec lan ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 			-o ConnectTimeout=3 -o LogLevel=ERROR "e2e-erfassung$i@172.31.99.1" true 2>/dev/null
@@ -285,7 +305,12 @@ realm-fest)
 	grep -qF "FEHLER identity/realm: $msg" /tmp/e2e-realm.txt || exit 1
 	grep -qF "Realm eingerichtet $realm (sam.ldb)" /tmp/e2e-realm.txt || exit 1
 	# Realm ausdrücklich geändert, Domain gleich
-	sed "s/^identity:\$/identity:\\n  realm: dc.$domain/" "$live" >/root/havora-realm.yaml
+	# Abschnitt identity fehlt in der Antwortdatei der Minimal-Ausstattung meist
+	if grep -q '^identity:$' "$live"; then
+		sed "s/^identity:\$/identity:\\n  realm: dc.$domain/" "$live" >/root/havora-realm.yaml
+	else
+		{ cat "$live"; printf 'identity:\n  realm: dc.%s\n' "$domain"; } >/root/havora-realm.yaml
+	fi
 	grep -q "realm: dc.$domain" /root/havora-realm.yaml || { echo "Realm nicht eingefügt"; exit 1; }
 	rc=0
 	havora validate -c /root/havora-realm.yaml >/tmp/e2e-realm2.txt 2>&1 || rc=$?

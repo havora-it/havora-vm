@@ -296,6 +296,14 @@ check "Brute-Force auf Authelia (192.0.2.7) → Sperre per nftables, 192.0.2.8 f
 mc entsperren 192.0.2.7 >/dev/null 2>&1
 check "CrowdSec-Status grün" cs status
 
+echo "== Reservierte Namen havora-* (Platzhalter, Filter, Überwachung)"
+check "Platzhalter havora-admin: deaktiviert in Havora-System, samba-tool doppelt abgewiesen, Löschschutz über LDAP" id_e2e reserved-placeholder havora-admin
+check "Platzhalter havora, havora-sso-issuer und havora-smtp-chat" sh -c "ssh $ssh_opts root@$ip 'cd /; for n in havora havora-sso-issuer havora-smtp-chat; do python3 /root/identity-e2e.py reserved-placeholder \$n || exit 1; done'"
+check "SAMADCON (lan): havora-* abgewiesen, Platzhalter und Havora-System nicht änderbar" mc e2e lan 172.31.99.7 samadcon-reserved
+check "Fremde Konten havora-e2e und e2e-havx (Mail havora-x@): Authelia ohne sie, Status CRIT" id_e2e reserved-conflict
+check "Stalwart kennt havora-x@ nicht (ldap_user_filter), e2e-anna@ schon" fc reserved-mail "$domain"
+check "Aufräumen: Status wieder OK" id_e2e reserved-cleanup
+
 echo "== Status"
 sut "havora-chat sync >/dev/null 2>&1"
 check "Status ohne WARN/CRIT (außer Wiederherstellung)" status_ok
