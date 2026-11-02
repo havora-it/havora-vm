@@ -97,10 +97,13 @@ replikation)
 	zfs get -H -r -o name,value,source bashclub:zsync "$parent" | while read -r n v s; do
 		[ "$v" = false ] || fail "$n: bashclub:zsync=$v ($s)"
 	done || exit 1
-	havora snapshot e2e-podmanspeicher >/dev/null || fail "havora snapshot gescheitert"
-	snaps=$(zfs list -H -t snapshot -o name -r "$parent" | grep -c '@update-e2e-podmanspeicher')
+	out=$(havora snapshot manuell) || fail "havora snapshot gescheitert"
+	snap=$(printf '%s\n' "$out" | sed -n '1s/^Snapshot //p')
+	snap=${snap##*@}
+	[ -n "$snap" ] || fail "havora snapshot nannte keinen Namen"
+	snaps=$(zfs list -H -t snapshot -o name -r "$parent" | grep -c "@$snap\$")
 	[ "$snaps" -eq 0 ] || fail "$snaps Update-Snapshot(s) unter $parent"
-	zfs list -H -t snapshot -o name "$pool/hv" | grep -q '@update-e2e-podmanspeicher' || fail "kein Snapshot von $pool/hv"
+	zfs list -H -t snapshot -o name "$pool/hv" | grep -q "@$snap\$" || fail "kein Snapshot von $pool/hv"
 	echo "OK bashclub:zsync=false geerbt, kein Update-Snapshot unter $parent"
 	;;
 storagecheck)
@@ -116,7 +119,10 @@ storagecheck)
 	echo "OK storage-check für alle Dienstnutzer"
 	;;
 healthy)
-	havora status --json | python3 -c '
+	# erst in eine Datei: Bricht python ab, endet havora sonst mit BrokenPipeError
+	json=$(mktemp)
+	havora status --json >"$json" || { rm -f "$json"; fail "havora status gescheitert"; }
+	python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 bad = [f"{c[\"service\"]}-{c[\"component\"]}: {c[\"active_state\"]}/{c[\"health\"]}" for c in doc["containers"]
@@ -125,7 +131,10 @@ storage = [c for c in doc["checks"] if c["id"] == "storage"]
 print("MESSUNG Podman-Speicher:", storage[0]["text"] if storage else "keine Prüfung")
 if bad:
     print("nicht healthy:", ", ".join(bad)); sys.exit(1)
-print("OK", len(doc["containers"]), "Container healthy")'
+print("OK", len(doc["containers"]), "Container healthy")' <"$json"
+	rc=$?
+	rm -f "$json"
+	exit $rc
 	;;
 stromausfall)
 	# Image ziehen und mitten im Schreiben hart zurücksetzen (sysrq b: kein
