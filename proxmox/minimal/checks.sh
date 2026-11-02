@@ -144,6 +144,51 @@ recovery-ausdruck)
 	rm -f "$pdf" /dev/shm/e2e-zeilen
 	exit $rc
 	;;
+signatur)
+	# policy.json von havora-host (ADR 0019): Umleitung, Symlink, Standard
+	# reject; als root und rootless (hv-identity) wird ein unsigniertes Image
+	# abgewiesen, ein signiertes gezogen
+	unsigned=registry.havora-it.de/havora-test/unsigned:1
+	signed=registry.havora-it.de/havora-proxy/caddy:2.11
+	dpkg-divert --list /etc/containers/policy.json | grep -q 'by havora-host' || { echo "keine Umleitung"; exit 1; }
+	[ "$(readlink /etc/containers/policy.json)" = /usr/share/havora/containers/policy.json ] || { echo "kein Symlink"; exit 1; }
+	python3 -c 'import json; p=json.load(open("/etc/containers/policy.json")); assert p["default"] == [{"type": "reject"}], p["default"]' || exit 1
+	echo "OK Policy von havora-host, Standard reject"
+	uid=$(id -u hv-identity)
+	as_user() { runuser -u hv-identity -- env HOME="$(getent passwd hv-identity | cut -d: -f6)" XDG_RUNTIME_DIR=/run/user/$uid sh -c "cd /tmp && $*"; }
+	for who in root hv-identity; do
+		if [ $who = root ]; then pull() { podman pull -q "$1"; }; else pull() { as_user "podman pull -q $1"; }; fi
+		if pull $unsigned >/tmp/e2e-unsigned.txt 2>&1; then
+			echo "FEHLER $who: unsigniertes Image gezogen"; exit 1
+		fi
+		grep -qiE 'signature|rejected' /tmp/e2e-unsigned.txt || { tail -3 /tmp/e2e-unsigned.txt; echo "$who: abgewiesen, aber nicht wegen der Signatur"; exit 1; }
+		echo "OK $who: unsigniert abgewiesen ($(grep -oiE -m1 'A signature was required[^"]*|[^:]*signature[^:]*' /tmp/e2e-unsigned.txt | head -1))"
+		pull $signed >/dev/null 2>/tmp/e2e-signed.txt || { tail -3 /tmp/e2e-signed.txt; echo "$who: signiertes Image nicht gezogen"; exit 1; }
+		echo "OK $who: signiert gezogen"
+	done
+	# Andere Registry (hier dieselbe Test-Registry unter ihrer Adresse, also
+	# ohne Internet): Standard reject, auch für ein von uns signiertes Image
+	if podman pull -q --tls-verify=false 10.91.0.20/havora-proxy/caddy:2.11 >/tmp/e2e-foreign.txt 2>&1; then
+		echo "Image aus fremder Registry gezogen"; exit 1
+	fi
+	grep -q 'rejected by policy' /tmp/e2e-foreign.txt || { tail -2 /tmp/e2e-foreign.txt; echo "nicht von der Policy abgewiesen"; exit 1; }
+	echo "OK andere Registry (10.91.0.20 direkt): rejected by policy"
+	havora status --checkmk | grep -q '^0 "Havora Signaturprüfung"' || { havora status --checkmk | grep Signatur; exit 1; }
+	echo "OK status: Signaturprüfung grün"
+	;;
+signatur-locker)
+	# Lockerere Policy eines Dienstnutzers: status WARN, apply -n warnt;
+	# danach aufräumen
+	home=$(getent passwd hv-identity | cut -d: -f6)
+	install -d -o hv-identity -g hv-identity "$home/.config" "$home/.config/containers"
+	echo '{"default": [{"type": "insecureAcceptAnything"}]}' >"$home/.config/containers/policy.json"
+	rc=0
+	havora status --checkmk | grep -q '^1 "Havora Signaturprüfung".*hv-identity' || { echo "status ohne WARN"; rc=1; }
+	havora apply -n 2>&1 | grep -q 'podman/policy: hv-identity' || { echo "apply ohne Warnung"; rc=1; }
+	rm -f "$home/.config/containers/policy.json"
+	havora status --checkmk | grep -q '^0 "Havora Signaturprüfung"' || { echo "nach dem Aufräumen nicht grün"; rc=1; }
+	exit $rc
+	;;
 status-gruen)
 	# havora status, --checkmk und --json ohne WARN/CRIT
 	havora status >/tmp/e2e-status.txt || { cat /tmp/e2e-status.txt; exit 1; }

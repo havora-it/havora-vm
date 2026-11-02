@@ -125,6 +125,10 @@ check "Samba, Authelia, SAMADCON, Caddy healthy (status --json)" mc healthy
 mc smtp >/dev/null 2>&1
 check "Zertifikat *.$domain von der ACME-CA an sso und admin" mc cert
 
+echo "== Signaturprüfung der Images (policy.json, ADR 0019)"
+check "Policy erzwungen: unsigniert (havora-test/unsigned:1) und andere Registry abgewiesen, root und rootless" mc signatur
+check "Eigene Policy eines Dienstnutzers: status WARN, apply warnt" mc signatur-locker
+
 echo "== Anmeldung über Caddy (sso.$domain, von außen)"
 check "sso: Anmeldeseite, HSTS, ohne Server-Kennung" mc e2e extern 192.0.2.8 headers
 check "OIDC-Discovery: issuer, Endpunkte, JWKS" mc e2e extern 192.0.2.8 discovery
