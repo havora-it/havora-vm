@@ -149,7 +149,11 @@ if [ -z "${SKIP_SETUP:-}" ]; then
 	check "Testnetz: DNSSEC für $domain (Knot)" sut "E2E_DOMAIN=$domain bash /root/e2e/e2e-extra.sh testnetz2"
 	sut "sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
 	check "Antwortdatei mit Wurzel der ACME-CA" mc antwortdatei
-	check "Pakete aus havora-testing installieren" sut_long "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages"
+	# Ein in Pulp neu veröffentlichtes Paket gleicher Version liegt im apt-Cache
+	# womöglich noch in der alten Fassung (Größe/Hash passen nicht). Dann ein
+	# zweiter Versuch mit Cache-Control: no-cache; apt lädt dabei nur, was
+	# noch nicht in /var/cache/apt/archives liegt.
+	check "Pakete aus havora-testing installieren" sut_long "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages || { echo 'zweiter Versuch ohne apt-Cache (No-Cache)'; apt-get -o DPkg::Lock::Timeout=300 -o Acquire::http::No-Cache=true install -qq -y $packages; }"
 	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -qF '$havora_apt' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
 	sut "dpkg-query -W 'havora-*' 'crowdsec*' 'bashclub-*'" | sed 's/^/       Stand: /'
 	# Images mit caddy-l4 bzw. coturn liegen wie im E2E von havora-turn unter
