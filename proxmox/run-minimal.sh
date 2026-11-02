@@ -125,6 +125,10 @@ check "Samba, Authelia, SAMADCON, Caddy healthy (status --json)" mc healthy
 mc smtp >/dev/null 2>&1
 check "Zertifikat *.$domain von der ACME-CA an sso und admin" mc cert
 
+echo "== Signaturprüfung der Images (policy.json, ADR 0019)"
+check "Policy erzwungen: unsigniert (havora-test/unsigned:1) und andere Registry abgewiesen, root und rootless" mc signatur
+check "Eigene Policy eines Dienstnutzers: status WARN, apply warnt" mc signatur-locker
+
 echo "== Anmeldung über Caddy (sso.$domain, von außen)"
 check "sso: Anmeldeseite, HSTS, ohne Server-Kennung" mc e2e extern 192.0.2.8 headers
 check "OIDC-Discovery: issuer, Endpunkte, JWKS" mc e2e extern 192.0.2.8 discovery
@@ -140,6 +144,7 @@ check "Von der Infra-VM (10.91.0.20, intern): 302 zur Anmeldung" infra "curl -sk
 check "SAMADCON über Authelia (lan): Header-Fälschung, Nutzer anlegen, Passwort zurücksetzen, Audit, Abmelden, 9443 zu" mc e2e lan 172.31.99.7 samadcon-sso
 check "SAMADCON direkt auf 127.0.0.1:9443: nur mit Remote-User (require_sso)" sut "python3 /root/e2e/identity-e2e.py samadcon"
 echo "== Reservierte Namen havora-* (havora-identity 0.21.0, SAMADCON 0.6.27)"
+check "Dienstkonten (havora-authelia, havora-ldap-*) in OU Havora-System, Schreibschutz und Reset-Deny mitgezogen" sut "python3 /root/e2e/identity-e2e.py system-ou"
 check "Platzhalter havora: deaktiviert in Havora-System, samba-tool doppelt abgewiesen, Löschschutz über LDAP" sut "python3 /root/e2e/identity-e2e.py reserved-placeholder havora"
 check "SAMADCON (lan): havora-test, Havora-Test2, havora abgewiesen; Havora-System nur lesbar" mc e2e lan 172.31.99.7 samadcon-reserved
 check "Fremde Konten havora-e2e und e2e-havx (Mail havora-x@): Authelia ohne sie, Status CRIT" sut "python3 /root/e2e/identity-e2e.py reserved-conflict"
