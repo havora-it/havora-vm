@@ -17,11 +17,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 proxmox=$(cd "$here/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-image=localhost/havora-debbuild:trixie
+# Neuer Tag, sobald sich die Pakete ändern: ein vorhandenes Image wird
+# nicht neu gebaut (Build-Depends von havora-core: jinja2, jsonschema, yaml)
+image=localhost/havora-debbuild:trixie-2
 
 # Bau-Image einmal anlegen (spart apt bei jedem Paket)
 if ! podman image exists "$image"; then
-	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 >/dev/null\n' |
+	printf 'FROM docker.io/library/debian:trixie\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y --no-install-recommends build-essential debhelper fakeroot dh-python python3 python3-jinja2 python3-jsonschema python3-yaml >/dev/null\n' |
 		podman build -q -t "$image" -f - "$work" >/dev/null
 fi
 
