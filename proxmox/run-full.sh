@@ -149,7 +149,11 @@ if [ -z "${SKIP_SETUP:-}" ]; then
 	check "Testnetz: DNSSEC für $domain (Knot)" sut "E2E_DOMAIN=$domain bash /root/e2e/e2e-extra.sh testnetz2"
 	sut "sed 's/__TANG_THP__/$thp/' /root/e2e/havora.yaml >/root/havora.yaml"
 	check "Antwortdatei mit Wurzel der ACME-CA" mc antwortdatei
-	check "Pakete aus havora-testing installieren" sut_long "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages"
+	# Ein in Pulp neu veröffentlichtes Paket gleicher Version liegt im apt-Cache
+	# womöglich noch in der alten Fassung (Größe/Hash passen nicht). Dann ein
+	# zweiter Versuch mit Cache-Control: no-cache; apt lädt dabei nur, was
+	# noch nicht in /var/cache/apt/archives liegt.
+	check "Pakete aus havora-testing installieren" sut_long "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages || { echo 'zweiter Versuch ohne apt-Cache (No-Cache)'; apt-get -o DPkg::Lock::Timeout=300 -o Acquire::http::No-Cache=true install -qq -y $packages; }"
 	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -qF '$havora_apt' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
 	sut "dpkg-query -W 'havora-*' 'crowdsec*' 'bashclub-*'" | sed 's/^/       Stand: /'
 	# Images mit caddy-l4 bzw. coturn liegen wie im E2E von havora-turn unter
@@ -297,6 +301,8 @@ mc entsperren 192.0.2.7 >/dev/null 2>&1
 check "CrowdSec-Status grün" cs status
 
 echo "== Reservierte Namen havora-* (Platzhalter, Filter, Überwachung)"
+check "Firmenadressbuch-Abgleich (legt bzw. verschiebt havora-adressbuch)" sut "systemctl start havora-mail-addressbook.service"
+check "Dienstkonten havora-authelia, havora-ldap-*, havora-adressbuch in OU Havora-System, ACEs mitgezogen" id_e2e system-ou havora-adressbuch
 check "Platzhalter havora-admin: deaktiviert in Havora-System, samba-tool doppelt abgewiesen, Löschschutz über LDAP" id_e2e reserved-placeholder havora-admin
 check "Platzhalter havora, havora-sso-issuer und havora-smtp-chat" sh -c "ssh $ssh_opts root@$ip 'cd /; for n in havora havora-sso-issuer havora-smtp-chat; do python3 /root/identity-e2e.py reserved-placeholder \$n || exit 1; done'"
 check "SAMADCON (lan): havora-* abgewiesen, Platzhalter und Havora-System nicht änderbar" mc e2e lan 172.31.99.7 samadcon-reserved
