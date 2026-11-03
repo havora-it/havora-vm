@@ -1,0 +1,24 @@
+# Erster Start (FirstLogonCommands aus autounattend.xml): VirtIO-Gastwerkzeuge
+# mit qemu-guest-agent (Steuerung per qm guest exec), feste Adresse, kein
+# Energiesparen. Ergebnis in C:\havora-setup.log, fertig: C:\havora-setup.done
+$ErrorActionPreference = 'Continue'
+Start-Transcript -Path C:\havora-setup.log
+$tools = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'virtio-win-guest-tools.exe' } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($tools) {
+    Start-Process -FilePath $tools -ArgumentList '/install', '/quiet', '/norestart' -Wait
+} else {
+    Write-Output 'virtio-win-guest-tools.exe nicht gefunden'
+}
+$ip = '@IP@'
+if ($ip) {
+    $nic = Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -First 1
+    Set-NetIPInterface -InterfaceIndex $nic.ifIndex -Dhcp Disabled
+    Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
+    New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $ip -PrefixLength @PREFIX@ -DefaultGateway '@GATEWAY@'
+    Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses '@DNS@'
+}
+powercfg /change standby-timeout-ac 0
+powercfg /change monitor-timeout-ac 0
+Set-Content -Path C:\havora-setup.done -Value (Get-Date -Format o)
+Stop-Transcript
