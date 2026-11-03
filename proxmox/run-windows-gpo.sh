@@ -16,6 +16,7 @@
 #
 # Aufruf: run-windows-gpo.sh <server-ip> [--keep]
 #   VMID (Vorgabe 9277), IP (10.91.0.177/24), GATEWAY (10.91.0.1), WIN_ISO
+#   REUSE=1: vorhandene, fertig installierte Windows-VM weiterverwenden
 #   SITE: HTTPS-Adresse für die Prüfung der Root (Vorgabe vault.<domain>)
 set -u
 server=$1
@@ -65,8 +66,12 @@ check "Central Store: windows.admx, de-DE und en-US" sut "d=/srv/hv/identity/lib
 check "ADMX: zweiter Lauf lädt nichts" sut "/usr/share/havora/modules/identity/scripts/admx sync | grep -q 'schon im Central Store'"
 
 echo "== Windows-VM $vmid"
-qm stop "$vmid" >/dev/null 2>&1; qm destroy "$vmid" --purge >/dev/null 2>&1
-check "Unbeaufsichtigte Installation (windows-vm.sh)" sh "$here/windows-vm.sh" "$vmid" "$cidr" "$gateway" "$server" havora-win-e2e
+if [ -n "${REUSE:-}" ] && qm status "$vmid" >/dev/null 2>&1; then
+	echo "       vorhandene VM $vmid (REUSE)"
+else
+	qm stop "$vmid" >/dev/null 2>&1; qm destroy "$vmid" --purge >/dev/null 2>&1
+	check "Unbeaufsichtigte Installation (windows-vm.sh)" sh "$here/windows-vm.sh" "$vmid" "$cidr" "$gateway" "$server" havora-win-e2e
+fi
 win '[Environment]::OSVersion.VersionString; (Get-CimInstance Win32_OperatingSystem).Caption' 2>/dev/null | sed 's/^/       Stand: /'
 check "DNS: SRV des DC über den Testserver" win "Resolve-DnsName -Type SRV _ldap._tcp.dc._msdcs.$realm -ErrorAction Stop | Out-String"
 
