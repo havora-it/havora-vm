@@ -62,7 +62,7 @@ echo "== Testserver $server: Realm $realm ($netbios), Root $thumb"
 echo "== Server: verwaltete GPOs und ADMX-Vorlagen"
 check "Abgleich der GPOs (Havora Root-CA, Havora Zeit), Status grün" sut "systemctl start havora-identity-gpo.service && /usr/share/havora/modules/identity/scripts/gpo status | tee /dev/stderr | grep -q '^0 .*Havora Root-CA' && /usr/share/havora/modules/identity/scripts/gpo status | grep -q 'Havora Zeit'"
 check "ADMX-Vorlagen von download.microsoft.com im Central Store (Status grün)" sut "systemctl start havora-identity-admx.service; /usr/share/havora/modules/identity/scripts/admx status | tee /dev/stderr | grep -q '^0 '"
-check "Central Store: windows.admx, de-DE und en-US" sut "d=/srv/hv/identity/lib/sysvol/$realm/Policies/PolicyDefinitions; test -f \$d/windows.admx && test -f \$d/de-DE/windows.adml && test -f \$d/en-US/windows.adml && echo OK \$(ls \$d/*.admx | wc -l) ADMX"
+check "Central Store: Windows.admx, de-DE und en-US" sut "d=/srv/hv/identity/lib/sysvol/$realm/Policies/PolicyDefinitions; test -f \$d/Windows.admx && test -f \$d/de-DE/Windows.adml && test -f \$d/en-US/Windows.adml && echo OK \$(ls \$d/*.admx | wc -l) ADMX"
 check "ADMX: zweiter Lauf lädt nichts" sut "/usr/share/havora/modules/identity/scripts/admx sync | grep -q 'schon im Central Store'"
 
 echo "== Windows-VM $vmid"
@@ -89,7 +89,7 @@ check "gpresult: Havora Root-CA und Havora Zeit angewendet" win "\$r = gpresult 
 check "Havora Zeit: NtpServer dc.$realm,0x1, Type AllSync" win "\$p = Get-ItemProperty HKLM:\\SOFTWARE\\Policies\\Microsoft\\W32Time\\Parameters; if (\$p.NtpServer -ne 'dc.$realm,0x1' -or \$p.Type -ne 'AllSync') { \$p; exit 1 }; 'OK ' + \$p.NtpServer"
 win 'Restart-Service w32time; Start-Sleep 5; w32tm /resync /nowait | Out-Null; Start-Sleep 10; w32tm /query /source' 2>/dev/null | sed 's/^/       Zeitquelle: /'
 check "HTTPS https://$site ohne Zertifikatsfehler (Windows-Speicher)" win "\$r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0 -ErrorAction SilentlyContinue https://$site/; if (-not \$r) { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 https://$site/ | Out-Null } catch { \$_.Exception.Message; exit 1 } }; 'OK ' + \$r.StatusCode"
-check "Central Store sichtbar: \\\\$realm\\SYSVOL\\$realm\\Policies\\PolicyDefinitions" win "\$d = '\\\\$realm\\SYSVOL\\$realm\\Policies\\PolicyDefinitions'; \$n = (Get-ChildItem \$d -Filter *.admx).Count; if (\$n -lt 200 -or -not (Test-Path \"\$d\\de-DE\\windows.adml\")) { \$n; exit 1 }; 'OK ' + \$n + ' ADMX, ' + ((Get-ChildItem \$d -Directory).Name -join ', ')"
+check "Central Store sichtbar: \\\\$realm\\SYSVOL\\$realm\\Policies\\PolicyDefinitions" win "\$d = '\\\\$realm\\SYSVOL\\$realm\\Policies\\PolicyDefinitions'; \$n = (Get-ChildItem \$d -Filter *.admx).Count; if (\$n -lt 200 -or -not (Test-Path \"\$d\\de-DE\\Windows.adml\")) { \$n; exit 1 }; 'OK ' + \$n + ' ADMX, ' + ((Get-ChildItem \$d -Directory).Name -join ', ')"
 
 echo "== Neue Root ersetzt die alte (GPO-Inhalt vollständig ersetzt)"
 rotate() {
