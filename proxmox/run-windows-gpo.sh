@@ -21,8 +21,8 @@
 #   VMID (Vorgabe 9277), IP (10.91.0.177/24), GATEWAY (10.91.0.1), WIN_ISO
 #   REUSE=1: vorhandene, fertig installierte Windows-VM weiterverwenden
 #   SITE: HTTPS-Adresse für die Prüfung der Root (Vorgabe vault.<domain>)
-#   USER_NAME: Domänennutzer für die Anmeldung (Vorgabe: erster in users der
-#     Antwortdatei; Passwort aus /var/lib/havora/secrets/user_<name>)
+#   USER_NAME: Domänennutzer für die Anmeldung (Vorgabe: erster mit Secret
+#     /var/lib/havora/secrets/user_<name>)
 set -u
 server=$1
 keep=${2:-}
@@ -62,7 +62,7 @@ domain=${realm#ad.}
 netbios=$(sut "sed -n 's/^domain = //p' /srv/hv/identity/etc/havora-gpo.auth")
 site=${SITE:-vault.$domain}
 thumb=$(sut "openssl x509 -in /etc/havora/pki/root.pem -outform DER | sha1sum | cut -d' ' -f1 | tr a-f A-F")
-user=${USER_NAME:-$(sut "python3 -c 'import yaml; print(yaml.safe_load(open(\"/etc/havora/havora.yaml\"))[\"users\"][0][\"username\"])'")}
+user=${USER_NAME:-$(sut "ls /var/lib/havora/secrets | sed -n 's/^user_//p' | head -n1")}
 group_sid=$(sut "ldbsearch -H /var/lib/samba/private/sam.ldb '(sAMAccountName=havora-service-accounts)' objectSid </dev/null | sed -n 's/^objectSid: //p'")
 echo "== Testserver $server: Realm $realm ($netbios), Root $thumb, Nutzer $user, havora-service-accounts $group_sid"
 
@@ -73,7 +73,7 @@ gptmpl() {
 set -e
 dn=\$(python3 -c 'import json; print(json.load(open("/etc/havora/identity-gpo.json"))["domain_dn"])')
 g=\$(ldbsearch -H /var/lib/samba/private/sam.ldb -b "CN=Policies,CN=System,\$dn" '(adminDescription=havora:gpo=identity-sicherheit)' cn gPCMachineExtensionNames </dev/null)
-echo "\$g" | tr -d '\n ' | grep -q 827D319E-6EAC-11D2-A4EA-00C04F79F83E || { echo "\$g"; exit 1; }
+echo "\$g" | tr -d '\n ' | grep -q 827D319E-6EAC-11D2-A4EA-00C04F79F83A || { echo "\$g"; exit 1; }
 guid=\$(echo "\$g" | sed -n 's/^cn: //p')
 f=\$(find "/srv/hv/identity/lib/sysvol/$realm/Policies/\$guid" -iname GptTmpl.inf)
 iconv -f UTF-16 -t UTF-8 "\$f" | tr -d '\r' >&2
