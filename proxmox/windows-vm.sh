@@ -83,9 +83,12 @@ qm create "$vmid" --name "$name" --ostype win11 --machine q35 --bios ovmf --cpu 
 	--ide1 "local:iso/$virtio_iso,media=cdrom" --net0 "e1000e,bridge=$bridge,macaddr=$mac" \
 	--boot "order=ide2;sata0" >/dev/null
 qm start "$vmid"
-# „Press any key to boot from CD or DVD“: einige Male Enter senden
+# „Press any key to boot from CD or DVD“: einige Male Enter senden, nur in
+# den ersten 10 s. Später trifft Enter im Setup „Abbrechen“ (Rückfrage
+# „Möchten Sie die Aktion wirklich beenden?“, Installation hängt; gesehen
+# 2026-11-04 bei schnellem Start mit 25 s)
 i=0
-while [ $i -lt 25 ]; do
+while [ $i -lt 10 ]; do
 	sleep 1
 	qm sendkey "$vmid" ret >/dev/null 2>&1 || true
 	i=$((i + 1))
