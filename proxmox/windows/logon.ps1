@@ -1,11 +1,13 @@
 # Anmeldung eines Domänenkontos als Test (LogonUser, Typ interaktiv, als
 # SYSTEM über den Gastagenten). Eingabe auf stdin, je eine Zeile:
-# NetBIOS-Domäne, Konto, Passwort, Erwartung (ok oder denied).
-# ok: Anmeldung gelingt, die Anmeldesitzung hat ein Kerberos-TGT mit AES-256
-#     und kein RC4-Ticket (klist -li <Sitzung>).
+# NetBIOS-Domäne, Konto, Passwort, Erwartung (ok oder denied), Realm.
+# ok: Anmeldung gelingt; in der Sitzung (Impersonation) SYSVOL von dc.<realm>
+#     lesen, danach hat die Anmeldesitzung ein Kerberos-TGT mit AES-256 und
+#     kein RC4-Ticket (klist -li <Sitzung>). LogonUser allein legt keine
+#     Tickets in den Cache.
 # denied: Anmeldung scheitert mit 1385 (Anmeldetyp nicht gewährt), z. B.
 #     durch „Lokal anmelden verweigern“.
-$d = [Console]::In.ReadLine(); $u = [Console]::In.ReadLine(); $p = [Console]::In.ReadLine(); $want = [Console]::In.ReadLine()
+$d = [Console]::In.ReadLine(); $u = [Console]::In.ReadLine(); $p = [Console]::In.ReadLine(); $want = [Console]::In.ReadLine(); $realm = [Console]::In.ReadLine()
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -40,8 +42,12 @@ if ($want -eq 'denied') {
 }
 if (-not $ok) { "${u}: LogonUser scheitert mit Fehler $err"; exit 1 }
 $session = [HavoraLogon]::Session($t)
+$h = New-Object Microsoft.Win32.SafeHandles.SafeAccessTokenHandle($t)
+$share = "\\dc.$realm\SYSVOL"
+$seen = [System.Security.Principal.WindowsIdentity]::RunImpersonated($h, [Func[bool]]{ Test-Path $share })
+"SYSVOL als ${u}: $seen"
 $k = klist -li $session | Out-String
-[HavoraLogon]::CloseHandle($t) | Out-Null
+$h.Dispose()
 $k
 if ($k -notmatch 'krbtgt' -or $k -notmatch 'AES-256') { "kein Kerberos-TGT mit AES-256 in der Anmeldesitzung $session"; exit 1 }
 if ($k -match 'RC4') { "RC4-Ticket in der Anmeldesitzung $session"; exit 1 }
