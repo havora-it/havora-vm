@@ -95,9 +95,9 @@ check "A3 unlock --recovery --rebind bindet an Tang" on "$ip_a" \
 	"havora unlock --recovery --rebind --code-file - </root/test-schluessel && test -e /etc/havora/key.jwe"
 on "$ip_a" "sh /root/in/vm.sh pins '{\"pins\": [\"tang\"]}' '{\"tang\": {\"servers\": [{\"url\": \"$tang\", \"thp\": \"$thp\"}]}}'" | tee -a "$log"
 reboot_vm "$ip_a"
-# WARN: Die Schlüsseldatei von A1 steckt noch in Snapshots des Systems (keyfile-retired)
+# WARN in Wiederherstellung: Die Schlüsseldatei von A1 steckt noch in Sicherungen bzw. Snapshots (keyfile-retired)
 expect "A3 tang entsperrt nach Neustart" "$ip_a" "keystatus available" "unit active" "key.jwe ja" "hv.key nein" \
-	'status 1 "Havora Entsperren Pins" pins=tang Tang; .*rotate-key empfohlen'
+	'status 0 "Havora Entsperren Pins" pins=tang Tang$' 'status 1 "Havora Wiederherstellung" .*Sicherungen.*rotate-key.*verify'
 
 say "B1 keyfile mit vTPM, Neustart"
 reboot_vm "$ip_b"
@@ -106,12 +106,12 @@ say "B2 auto = tpm: Wechsel keyfile → tpm, Neustart"
 check "B2 apply wechselt auf TPM2" on "$ip_b" "sh /root/in/vm.sh pins '{\"pins\": \"auto\"}' | tee /dev/stderr | grep -q '^PINS tpm '"
 reboot_vm "$ip_b"
 expect "B2 TPM2 entsperrt nach Neustart, Schlüsseldatei weg" "$ip_b" "keystatus available" "unit active" "key.jwe ja" \
-	"hv.key nein" 'status 1 "Havora Entsperren Pins" pins=tpm .*rotate-key empfohlen'
+	"hv.key nein" 'status 0 "Havora Entsperren Pins" pins=tpm TPM2$' 'status 1 "Havora Wiederherstellung" .*Sicherungen.*rotate-key'
 say "B3 rotate-key mit TPM2, Neustart"
 check "B3 rotate-key" on "$ip_b" "printf 'customer: {name: Test}\n' >>/var/lib/havora/havora.yaml; havora recovery rotate-key -o /dev/shm/neu.pdf"
 reboot_vm "$ip_b"
-expect "B3 neuer Schlüssel per TPM2 nach Neustart, Hinweis weg" "$ip_b" "keystatus available" \
-	'status 0 "Havora Entsperren Pins" pins=tpm TPM2$'
+expect "B3 neuer Schlüssel per TPM2 nach Neustart, WARN bis verify" "$ip_b" "keystatus available" \
+	'status 0 "Havora Entsperren Pins" pins=tpm TPM2$' 'status 1 "Havora Wiederherstellung" .*verify'
 say "B4 tpm_pcrs [7], Neustart"
 check "B4 apply bindet an PCR 7" on "$ip_b" "sh /root/in/vm.sh pins '{\"pins\": [\"tpm\"], \"tpm_pcrs\": [7]}' | grep -q 'PCRS \[7\]'"
 reboot_vm "$ip_b"

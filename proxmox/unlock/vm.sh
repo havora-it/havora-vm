@@ -76,7 +76,7 @@ state)
 	echo "hv.key $(test -e /etc/havora/hv.key && stat -c %a /etc/havora/hv.key || echo nein)"
 	echo "pins $(. /etc/havora/unlock.conf; echo "$PINS")"
 	journalctl -b -u havora-unlock.service -o cat --no-pager | grep -E 'entsperrt|gesperrt|nicht entsperrt' | tail -2 | sed 's/^/journal /'
-	PYTHONPATH=/usr/share/havora-core python3 -c 'from havora import status; from havora.system import System; print("status", status._pins("rpool", System(), cache="/run/unlock-e2e-tpm.json").line())'
+	PYTHONPATH=/usr/share/havora-core python3 -c 'from havora import status; from havora.system import System; s = System(); print("status", status._pins("rpool", s, cache="/run/unlock-e2e-tpm.json").line()); print("status", status._recovery("rpool", s, "/etc/havora/key.jwe", cache="/run/unlock-e2e-key.json").line())'
 	;;
 recovery)
 	havora unlock --recovery --code-file - --no-start </root/test-schluessel 2>&1 | tail -1
