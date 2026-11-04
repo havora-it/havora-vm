@@ -8,11 +8,12 @@
 # „Vertrauenswürdige Stammzertifizierungsstellen“, HTTPS ohne Warnung,
 # Sicherheitsoptionen (Kerberos nur AES, NTLMv2, NTLM-Überwachung),
 # Anmeldung eines Domänennutzers mit AES-TGT, Dienstkonto lokal abgewiesen,
+# Remotedesktop-Anmeldung für Dienstkonten verweigert (secedit, ab 0.29.1),
 # ADMX-Vorlagen (Windows, Firefox, Thunderbird, Brave) im Central Store, neue
 # Root ersetzt die alte auf dem Client. Danach Windows-VM löschen (--keep:
 # behalten). Der Testserver bleibt, wie er ist.
 #
-# Voraussetzung: Testserver mit havora-identity >= 0.29.0 (ADMX mit
+# Voraussetzung: Testserver mit havora-identity >= 0.29.1 (ADMX mit
 # identity.admx.enabled: true) und havora-pki >= 0.4.0 eingerichtet (z. B.
 # freehold-pki tests/vm/run-e2e.sh --keep), erreichbar per SSH als root,
 # access.internal_networks enthält das Netz der Windows-VM.
@@ -78,10 +79,11 @@ guid=\$(echo "\$g" | sed -n 's/^cn: //p')
 f=\$(find "/srv/hv/identity/lib/sysvol/$realm/Policies/\$guid" -iname GptTmpl.inf)
 iconv -f UTF-16 -t UTF-8 "\$f" | tr -d '\r' >&2
 iconv -f UTF-16 -t UTF-8 "\$f" | tr -d '\r' | grep -q 'SeDenyInteractiveLogonRight = \*$group_sid'
+iconv -f UTF-16 -t UTF-8 "\$f" | tr -d '\r' | grep -q 'SeDenyRemoteInteractiveLogonRight = \*$group_sid'
 echo "OK GptTmpl.inf in \$guid, CSE Sicherheit eingetragen"
 EOF
 }
-check "Havora Sicherheit: GptTmpl.inf mit SID von havora-service-accounts, CSE Sicherheit" gptmpl
+check "Havora Sicherheit: GptTmpl.inf mit SID von havora-service-accounts (lokal und RDP), CSE Sicherheit" gptmpl
 check "ADMX-Vorlagen im Central Store (Status grün): Windows, Firefox, Thunderbird, Brave" sut "systemctl start havora-identity-admx.service; s=\$(/usr/share/havora/modules/identity/scripts/admx status); echo \"\$s\" >&2; echo \"\$s\" | grep -q '^0 ' && for n in Windows Firefox Thunderbird Brave; do echo \"\$s\" | grep -q \"\$n [0-9]\" || exit 1; done"
 check "Central Store: Windows.admx, firefox, thunderbird, brave, de-DE und en-US" sut "d=/srv/hv/identity/lib/sysvol/$realm/Policies/PolicyDefinitions; for f in Windows.admx de-DE/Windows.adml en-US/Windows.adml firefox.admx mozilla.admx de-DE/firefox.adml thunderbird.admx en-US/thunderbird.adml de-DE/thunderbird.adml brave.admx de-DE/brave.adml; do test -f \$d/\$f || { echo fehlt: \$f; exit 1; }; done; echo OK \$(ls \$d/*.admx | wc -l) ADMX"
 check "ADMX: zweiter Lauf lädt nichts" sut "out=\$(/usr/share/havora/modules/identity/scripts/admx sync); echo \"\$out\" >&2; ! echo \"\$out\" | grep -q 'lade '"
@@ -109,6 +111,7 @@ check "Root $thumb in den vertrauenswürdigen Stammzertifizierungsstellen (Compu
 check "gpresult: Havora Root-CA, Havora Zeit und Havora Sicherheit angewendet" win "\$r = gpresult /scope computer /r | Out-String; \$r; if (\$r -notmatch 'Havora Root-CA' -or \$r -notmatch 'Havora Zeit' -or \$r -notmatch 'Havora Sicherheit') { exit 1 }"
 check "Havora Sicherheit: Kerberos nur AES, LmCompatibilityLevel 5, NTLM-Überwachung" win "\$k = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters'; \$l = Get-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa; \$m = Get-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\MSV1_0; 'SupportedEncryptionTypes=' + \$k.SupportedEncryptionTypes + ' LmCompatibilityLevel=' + \$l.LmCompatibilityLevel + ' AuditReceivingNTLMTraffic=' + \$m.AuditReceivingNTLMTraffic + ' RestrictSendingNTLMTraffic=' + \$m.RestrictSendingNTLMTraffic; if (\$k.SupportedEncryptionTypes -ne 2147483640 -or \$l.LmCompatibilityLevel -ne 5 -or \$m.AuditReceivingNTLMTraffic -ne 2 -or \$m.RestrictSendingNTLMTraffic -ne 1) { exit 1 }; 'OK Werte gesetzt'"
 check "Havora Sicherheit: Lokal anmelden verweigern für havora-service-accounts (secedit)" win "secedit /export /cfg C:\\Windows\\Temp\\havora-sec.inf /areas USER_RIGHTS | Out-Null; \$l = Select-String -Path C:\\Windows\\Temp\\havora-sec.inf -Pattern '^SeDenyInteractiveLogonRight' | Out-String; \$l; if (\$l -notmatch '\\*$group_sid') { exit 1 }; 'OK $group_sid'"
+check "Havora Sicherheit: Anmelden über Remotedesktopdienste verweigern für havora-service-accounts (secedit)" win "secedit /export /cfg C:\\Windows\\Temp\\havora-sec.inf /areas USER_RIGHTS | Out-Null; \$l = Select-String -Path C:\\Windows\\Temp\\havora-sec.inf -Pattern '^SeDenyRemoteInteractiveLogonRight' | Out-String; \$l; if (\$l -notmatch '\\*$group_sid') { exit 1 }; 'OK $group_sid'"
 logon() { printf '%s\n%s\n%s\n%s\n%s\n' "$netbios" "$1" "$(sut "cat /var/lib/havora/secrets/$2")" "$3" "$realm" | win "$(cat "$here/windows/logon.ps1")" 300; }
 check "Anmeldung Domänennutzer $user (interaktiv, Kerberos AES-256)" logon "$user" "user_$user" ok
 check "Dienstkonto havora-gpo lokal abgewiesen (Lokal anmelden verweigern)" logon havora-gpo gpo_admin denied
