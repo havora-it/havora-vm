@@ -156,9 +156,6 @@ if [ -z "${SKIP_SETUP:-}" ]; then
 	check "Pakete aus havora-testing installieren" sut_long "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages || { echo 'zweiter Versuch ohne apt-Cache (No-Cache)'; apt-get -o DPkg::Lock::Timeout=300 -o Acquire::http::No-Cache=true install -qq -y $packages; }"
 	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -qF '$havora_apt' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
 	sut "dpkg-query -W 'havora-*' 'crowdsec*' 'bashclub-*'" | sed 's/^/       Stand: /'
-	# Images mit caddy-l4 bzw. coturn liegen wie im E2E von havora-turn unter
-	# turn-e2e/ in der Test-Registry (policy.json kommt mit havora-host)
-	check "Test-Images havora-proxy/caddy (caddy-l4), havora-turn/coturn" sut "sh /root/e2e/turn-images.sh override"
 	check "Werkzeuge für die DKIM-Prüfung (python3-dkim)" fc dkim-tools
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 fi
