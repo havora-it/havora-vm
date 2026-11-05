@@ -33,7 +33,6 @@ take cloud tests/vm/cloud-e2e.py
 take chat tests/vm/chat-e2e.py
 take chat tests/vm/chat-checks.sh
 take turn tests/vm/turn-e2e.py
-take turn tests/vm/images.sh turn-images.sh
 for r in proxy identity crowdsec vault mail cloud chat turn; do
 	echo "freehold-$r $(git -C "$ws/freehold-$r" rev-parse --short "$ref") (Testdateien)" >>"$out/staende.txt"
 done
