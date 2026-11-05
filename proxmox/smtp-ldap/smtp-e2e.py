@@ -17,7 +17,8 @@ Aufruf:
   smtp-e2e.py foreign-sender           Konto der Dateiablage mit fremdem Absender: abgewiesen
   smtp-e2e.py remote-login <ip>        Konto der Dateiablage nicht von <ip> (nur 127.0.0.1)
   smtp-e2e.py imap <nutzer> <from> <seit>
-                                       Nachricht von <from> im Postfach (nach <seit>, Unix-Zeit)
+                                       Nachricht von <from> im Postfach (nach <seit>, Unix-Zeit),
+                                       Anmeldung mit Geräte-Passwort
 """
 import email
 import email.header
@@ -156,8 +157,34 @@ def remote_login(address):
     fail(f"Anmeldung des Modulkontos von {address} angenommen")
 
 
+def mail_password(user):
+    """Passwort für IMAP: Geräte-Passwort (havora-mail device-password, geteilt
+    mit mail-e2e.py und identity-e2e.py über /root/mail-e2e.json). Das
+    AD-Passwort gilt ab havora-mail 0.5 nicht mehr an IMAP; nur ältere Stände
+    ohne den Befehl nehmen es noch."""
+    import subprocess
+    state = Path("/root/mail-e2e.json")
+    data = json.loads(state.read_text()) if state.exists() else {}
+    devices = data.get("devices", {})
+    if user in devices:
+        return devices[user]
+    if "device-password" not in subprocess.run(["havora-mail", "--help"], capture_output=True,
+                                               text=True).stdout:
+        return json.loads(Path("/root/identity-e2e.json").read_text())["users"][user]
+    out = subprocess.run(["havora-mail", "device-password", f"{user}@{domain()}", "--name", f"E2E {user}"],
+                         capture_output=True, text=True)
+    secret = next((line.split(":", 1)[1].strip() for line in out.stdout.splitlines()
+                   if line.strip().startswith("Passwort:")), None)
+    if out.returncode != 0 or not secret:
+        fail(f"havora-mail device-password {user}: {out.returncode} {out.stdout[-300:]} {out.stderr[-300:]}")
+    devices[user] = secret
+    data["devices"] = devices
+    state.write_text(json.dumps(data))
+    return secret
+
+
 def imap(user, sender, since):
-    password = json.loads(Path("/root/identity-e2e.json").read_text())["users"][user]
+    password = mail_password(user)
     ctx = ssl.create_default_context()
     host = f"mail.{domain()}"
 

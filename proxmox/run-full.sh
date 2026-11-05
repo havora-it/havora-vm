@@ -213,7 +213,7 @@ check "Modulkonto: fremder Absender abgewiesen" smtp_e2e foreign-sender
 echo "== Mail (havora-mail)"
 check "Zustellung anna → bert über 587 (STARTTLS, Anmeldung, extern)" mail_ext submission e2e-anna e2e-bert
 check "IMAP-Abruf (993, extern)" mail_ext imap e2e-bert
-check "App-Passwort, IMAP damit" mail_loc app-password e2e-bert
+check "Geräte-Passwort im Webmailer: IMAP, SMTP, CardDAV; keine weiteren Zugänge" mail_loc device-password e2e-bert
 check "Eingehend über 25 (extern), kein offenes Relay" mail_ext inbound e2e-bert
 check "EICAR abgewiesen (clamav-milter)" mail_ext eicar e2e-bert
 check "Webmailer per SSO (Authelia, Passwort + TOTP)" mail_loc webmail e2e-bert

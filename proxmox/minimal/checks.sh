@@ -288,7 +288,16 @@ erneuerung)
 	echo "MESSUNG Staging-Zertifikat: $(openssl x509 -in "$d/wildcard_.$domain.crt" -noout -issuer -enddate | tr '\n' ' ')"
 	;;
 entsperren)
+	# Der Caddy-Bouncer holt Entscheidungen nur alle 15 s (ticker_interval):
+	# warten, bis die Adresse sso wieder erreicht (sonst 403 aus dem Cache bzw.
+	# Zeitüberschreitung über nftables)
 	cscli decisions delete -i "$2" >/dev/null
+	case $2 in
+	192.0.2.*)
+		wait_for 60 sh -c "ip netns exec extern curl -sk -o /dev/null -w '%{http_code}' --max-time 3 \
+			--interface '$2' --resolve 'sso.$domain:443:192.0.2.1' 'https://sso.$domain/' | grep -q '^[23]'"
+		;;
+	esac
 	;;
 lan2)
 	# Zweite Netzwerkkarte (net1, MAC $2) im zweiten internen Netz $3 (CIDR),

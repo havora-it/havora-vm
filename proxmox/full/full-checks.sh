@@ -112,10 +112,6 @@ arc)
 dkim-tools)
 	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y python3-dkim python3-nacl >/dev/null
 	;;
-*)
-	echo "unbekannte Prüfung: $1" >&2
-	exit 2
-	;;
 reserved-mail)
 	# reserved-mail <domain>: Stalwart kennt havora-x@<domain> nicht (AD-Konto
 	# e2e-havx mit dieser Mail aus identity-e2e.py reserved-conflict;
@@ -141,5 +137,9 @@ print(f"OK Stalwart kennt havora-x@{domain} nicht ({code_x}), e2e-anna@ schon")
 PY
 	ldbsearch_mail=$(havora-samba-exec ldbsearch -H /var/lib/samba/private/sam.ldb "(mail=havora-x@$2)" sAMAccountName | grep -c '^sAMAccountName')
 	[ "$ldbsearch_mail" = 1 ] || { echo "AD-Konto mit havora-x@$2 fehlt (Reihenfolge der Prüfungen?)"; exit 1; }
+	;;
+*)
+	echo "unbekannte Prüfung: $1" >&2
+	exit 2
 	;;
 esac
