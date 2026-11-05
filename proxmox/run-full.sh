@@ -23,6 +23,9 @@
 #     das Testnetz erreicht sie nur über den apt-Cache der Infra-VM als
 #     HTTP-Proxy (APT_PROXY, Standard http://10.91.0.20:3142, nur für diesen
 #     Rechner)
+#   EXTRA_DEBS: Pakete aus Branches eigener Fixes (Pfade auf dem
+#     Proxmox-Host, durch Leerzeichen getrennt), nach havora-testing per apt
+#     eingespielt und im Log als Branch-Stand gekennzeichnet
 #   SKIP_SETUP=1: VM aus einem früheren Lauf (--keep) weiterverwenden, ab
 #     der Einrichtung (Fehlersuche)
 set -u
@@ -154,7 +157,14 @@ if [ -z "${SKIP_SETUP:-}" ]; then
 	# zweiter Versuch mit Cache-Control: no-cache; apt lädt dabei nur, was
 	# noch nicht in /var/cache/apt/archives liegt.
 	check "Pakete aus havora-testing installieren" sut_long "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=300 install -qq -y $packages || { echo 'zweiter Versuch ohne apt-Cache (No-Cache)'; apt-get -o DPkg::Lock::Timeout=300 -o Acquire::http::No-Cache=true install -qq -y $packages; }"
-	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -qF '$havora_apt' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
+	extra_pkgs=""
+	if [ -n "${EXTRA_DEBS:-}" ]; then
+		extra_pkgs=$(for d in $EXTRA_DEBS; do dpkg-deb -f "$d" Package; done | tr '\n' ' ')
+		sut "rm -rf /root/extra-debs; mkdir -p /root/extra-debs"
+		scp $ssh_opts -q $EXTRA_DEBS "root@$ip:/root/extra-debs/"
+		check "BRANCH-STAND (nicht aus havora-testing): $extra_pkgs" sut "export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/extra-debs/*.deb && for d in /root/extra-debs/*.deb; do echo \"OK Branch-Deb \$(basename \$d)\"; done"
+	fi
+	check "Alle Havora-Pakete aus havora-testing, havora-mail >= 0.4.0" sut "for p in havora-core $packages; do case ' $extra_pkgs ' in *\" \$p \"*) echo \"OK \$p Branch-Stand\"; continue;; esac; v=\$(dpkg-query -W -f '\${Version}' \$p) || exit 1; apt-cache madison \$p | grep -F \" \$v \" | grep -qF '$havora_apt' || { echo \"\$p \$v nicht aus havora-testing\"; exit 1; }; echo \"OK \$p \$v\"; done; dpkg --compare-versions \$(dpkg-query -W -f '\${Version}' havora-mail) ge 0.4.0"
 	sut "dpkg-query -W 'havora-*' 'crowdsec*' 'bashclub-*'" | sed 's/^/       Stand: /'
 	check "Werkzeuge für die DKIM-Prüfung (python3-dkim)" fc dkim-tools
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
