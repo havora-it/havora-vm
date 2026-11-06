@@ -382,6 +382,43 @@ realm-fest)
 	[ "$(sha256sum /srv/hv/identity/etc/smb.conf)" = "$sum" ] || { echo "smb.conf geändert"; exit 1; }
 	echo "OK validate und apply weisen die Änderung ab (Exit-Code $rc), smb.conf unverändert"
 	;;
+admin-direkt)
+	# havora-admin direkt auf 127.0.0.1:9480 am Proxy vorbei: gefälschter
+	# Remote-User ohne Cookie zählt nicht (401), healthz ohne Anmeldung
+	test "$(curl -s http://127.0.0.1:9480/healthz)" = ok
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Remote-User: e2e-anna' -H 'Remote-Groups: Domain Admins' http://127.0.0.1:9480/)
+	[ "$code" = 401 ] || { echo "gefälschter Remote-User: HTTP $code, erwartet 401"; exit 1; }
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Cookie: havora_session=gefaelscht' http://127.0.0.1:9480/module)
+	[ "$code" = 302 ] || [ "$code" = 401 ] || { echo "falsches Cookie: HTTP $code, erwartet 302/401"; exit 1; }
+	echo "OK 127.0.0.1:9480: Remote-User ohne Cookie 401, falsches Cookie $code"
+	;;
+admin-sandbox)
+	# Sandbox unter echtem systemd: Webdienst läuft ohne Neustart, Läufer hat
+	# mindestens einmal gearbeitet, keine Seccomp-Abbrüche (SIGSYS) im Journal
+	for u in havora-admin-web.service havora-admin-run.socket; do
+		systemctl is-active -q "$u" || { echo "$u nicht aktiv"; systemctl status --no-pager "$u" | tail -5; exit 1; }
+	done
+	restarts=$(systemctl show -P NRestarts havora-admin-web.service)
+	[ "$restarts" = 0 ] || { echo "havora-admin-web neu gestartet: $restarts"; exit 1; }
+	[ "$(systemctl show -P User havora-admin-web.service)" = hv-admin ] || { echo "Webdienst nicht als hv-admin"; exit 1; }
+	for p in NoNewPrivileges MemoryDenyWriteExecute ProtectSystem PrivateDevices RestrictAddressFamilies SystemCallFilter; do
+		echo "OK havora-admin-web $p=$(systemctl show -P "$p" havora-admin-web.service | cut -c1-60)"
+	done
+	echo "MESSUNG havora-admin-web Speicher $(($(systemctl show -P MemoryCurrent havora-admin-web.service) / 1024 / 1024)) MiB"
+	exposure=$(systemd-analyze security havora-admin-web.service 2>/dev/null | sed -n 's/.*Overall exposure level for .*: \([0-9.]*\).*/\1/p')
+	echo "OK systemd-analyze security havora-admin-web: $exposure"
+	# Seccomp-Verstöße meldet der Kernel als audit type=1326 (comm python3)
+	if journalctl -k -b --no-pager -o cat 2>/dev/null | grep 'type=1326' | grep -q 'comm="havora-admin\|comm="python3'; then
+		journalctl -k -b --no-pager -o cat | grep 'type=1326' | tail -3
+		echo "Seccomp-Verstoß im Kernel-Log"; exit 1
+	fi
+	if journalctl -b --no-pager -u havora-admin-web.service -u 'havora-admin-run@*' -p err -o cat | grep -q .; then
+		journalctl -b --no-pager -u havora-admin-web.service -u 'havora-admin-run@*' -p err -o cat | tail -5
+		exit 1
+	fi
+	runs=$(journalctl -b --no-pager -o cat -u 'havora-admin-run@*' | wc -l)
+	echo "OK Läufer (havora-admin-run@): $runs Zeilen, keine Fehler; Webdienst ohne Neustart"
+	;;
 e2e)
 	# e2e <namespace> <quelle> <schritt…>
 	shift

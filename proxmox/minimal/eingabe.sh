@@ -5,9 +5,11 @@
 #
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
-#     freehold-crowdsec, freehold-identity, freehold-proxy (Git-Repos);
+#     freehold-crowdsec, freehold-identity, freehold-proxy (Git-Repos),
+#     optional freehold-admin (Verwaltungsoberfläche, ADR 0033);
 #     gebaut wird je REF_<REPO> (Standard origin/main)
-#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_IDENTITY, REF_PROXY: andere Stände
+#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_IDENTITY, REF_PROXY, REF_ADMIN:
+#     andere Stände
 #   freehold-vm (dieses Repo) im aktuellen Stand
 set -eu
 ws=$(cd "$1" && pwd)
@@ -45,13 +47,16 @@ build() {
 }
 
 rm -f "$out"/*.deb
-for r in core firewall crowdsec identity proxy; do
+repos="core firewall crowdsec identity proxy"
+[ -d "$ws/freehold-admin" ] && repos="$repos admin"
+for r in $repos; do
 	case $r in
 	core) ref=${REF_CORE:-origin/main} ;;
 	firewall) ref=${REF_FIREWALL:-origin/main} ;;
 	crowdsec) ref=${REF_CROWDSEC:-origin/main} ;;
 	identity) ref=${REF_IDENTITY:-origin/main} ;;
 	proxy) ref=${REF_PROXY:-origin/main} ;;
+	admin) ref=${REF_ADMIN:-origin/main} ;;
 	esac
 	src=$(export_ref "freehold-$r" "$ref")
 	echo "freehold-$r $(git -C "$ws/freehold-$r" rev-parse --short "$ref")" >>"$out/staende.txt.neu"

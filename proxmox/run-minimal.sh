@@ -3,7 +3,7 @@
 # lokal zusammengesetzt
 # shellcheck disable=SC2029,SC2086
 # Szenario Minimal-Ausstattung: havora-core/-host, -firewall, -crowdsec,
-# -identity und -proxy zusammen auf bashclub OS (Muster run-s1.sh). Als root
+# -identity und -proxy (optional -admin) zusammen auf bashclub OS (Muster run-s1.sh). Als root
 # auf dem Proxmox-Host: frische VM aus der testing-ISO, Pakete und
 # Antwortdatei aus <eingabe> (minimal/eingabe.sh), Prüfungen des
 # Zusammenspiels, danach VM löschen (--keep: behalten).
@@ -143,6 +143,14 @@ check "Aus internal_networks (lan): Anmeldung, SAMADCON nur für Admins" mc e2e 
 check "Von der Infra-VM (10.91.0.20, intern): 302 zur Anmeldung" infra "curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' --resolve admin.$domain:443:$ip https://admin.$domain/ | grep -q '^302 https://sso.$domain/'"
 check "SAMADCON über Authelia (lan): Header-Fälschung, Nutzer anlegen, Passwort zurücksetzen, Audit, Abmelden, 9443 zu" mc e2e lan 172.31.99.7 samadcon-sso
 check "SAMADCON direkt auf 127.0.0.1:9443: nur mit Remote-User (require_sso)" sut "python3 /root/e2e/identity-e2e.py samadcon"
+if sut "test -f /usr/share/havora/modules/admin/module.yaml"; then
+	echo "== Verwaltungsoberfläche havora-admin an der Wurzel von admin.$domain (ADR 0033)"
+	check "Von außen: 403 für /, /module, /ad/, /api/v1 (auch mit 2FA)" mc e2e extern 192.0.2.8 havora-admin-extern
+	check "Aus lan: alle Ansichten 200, apply mit Audit-Eintrag, ohne Token 403, Nicht-Admin 403" mc e2e lan 172.31.99.7 havora-admin
+	check "Direkt auf 127.0.0.1:9480: gefälschter Remote-User 401" mc admin-direkt
+	check "Sandbox unter systemd: ohne Neustart, keine Seccomp-Verstöße, Läufer ohne Fehler" mc admin-sandbox
+	check "Idempotenz danach" idempotent
+fi
 echo "== Reservierte Namen havora-* (havora-identity 0.21.0, SAMADCON 0.6.27)"
 check "Dienstkonten (havora-authelia, havora-ldap-*) in OU Havora-System, Schreibschutz und Reset-Deny mitgezogen" sut "python3 /root/e2e/identity-e2e.py system-ou"
 check "Platzhalter havora: deaktiviert in Havora-System, samba-tool doppelt abgewiesen, Löschschutz über LDAP" sut "python3 /root/e2e/identity-e2e.py reserved-placeholder havora"
