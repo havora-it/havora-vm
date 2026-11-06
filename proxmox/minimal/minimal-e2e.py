@@ -18,7 +18,9 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import socket
+import subprocess
 import ssl
 import sys
 import time
@@ -110,11 +112,16 @@ def step_headers():
     print(f"OK https://sso.{d}/: Anmeldeseite, HSTS, ohne Server-Kennung")
 
 
-def admin_get(session=None):
+def admin_get(session=None, path="/"):
     d = ie.domain()
-    response, data = https("GET", f"admin.{d}", "/", headers={"Accept": "text/html"},
+    response, data = https("GET", f"admin.{d}", path, headers={"Accept": "text/html"},
                            cookies=session.cookies if session else None)
     return response.status, {k.lower(): v for k, v in response.getheaders()}, data
+
+
+def admin_installed():
+    """havora-admin auf dem Testserver (Wurzel von admin.<domain>, ADR 0033)."""
+    return os.path.exists("/usr/share/havora/modules/admin/module.yaml")
 
 
 def step_admin_extern():
@@ -142,15 +149,101 @@ def step_admin_intern():
     if status not in (302, 401):
         fail(f"e2e-anna nur mit Passwort: HTTP {status}, erwartet 302/401 (2FA Pflicht)")
     anna = ie.second_factor("e2e-anna")
-    status, _, data = admin_get(anna)
-    if status != 200 or b"<html" not in data.lower():
-        fail(f"e2e-anna (2FA, Domain Admins): HTTP {status}, erwartet SAMADCON")
-    print("OK admin intern: e2e-anna mit 2FA erreicht SAMADCON (200), nur Passwort nicht")
+    # SAMADCON unter /ad/ (havora-identity >= 0.34.0), Wurzel für havora-admin
+    status, _, data = admin_get(anna, "/ad/")
+    if status != 200 or b"SAMADCON" not in data:
+        fail(f"e2e-anna (2FA, Domain Admins) an /ad/: HTTP {status}, erwartet SAMADCON")
+    print("OK admin intern: e2e-anna mit 2FA erreicht SAMADCON unter /ad/ (200), nur Passwort nicht")
+    for path in ("/assets/", "/favicon.svg"):
+        status, _, _ = admin_get(anna, path)
+        if status >= 500:
+            fail(f"SAMADCON-Pfad {path}: HTTP {status}")
+    status, headers, data = admin_get(anna)
+    if admin_installed():
+        if status != 200 or b'href="/ad/"' not in data or b"havora-admin" not in data:
+            fail(f"Wurzel mit havora-admin: HTTP {status} {data[:200]!r}, erwartet die Übersicht mit Link /ad/")
+        print("OK admin intern: Wurzel zeigt havora-admin mit Link auf SAMADCON (/ad/)")
+    else:
+        if status != 302 or headers.get("location", "").rsplit(f"admin.{d}", 1)[-1] != "/ad/":
+            fail(f"Wurzel ohne havora-admin: HTTP {status} {headers.get('location')}, erwartet 302 auf /ad/")
+        print("OK admin intern: Wurzel ohne havora-admin leitet auf /ad/ weiter (alte Lesezeichen)")
     bert = ie.second_factor("e2e-bert")
-    status, _, _ = admin_get(bert)
-    if status != 403:
-        fail(f"e2e-bert (keine Admin-Gruppe): HTTP {status}, erwartet 403")
-    print("OK admin intern: e2e-bert (keine Admin-Gruppe) 403")
+    for path in ("/", "/ad/"):
+        status, _, _ = admin_get(bert, path)
+        if status != 403:
+            fail(f"e2e-bert (keine Admin-Gruppe) an {path}: HTTP {status}, erwartet 403")
+    print("OK admin intern: e2e-bert (keine Admin-Gruppe) 403 an / und /ad/")
+
+
+ADMIN_VIEWS = (("/", "Übersicht"), ("/module", "Module"), ("/anwenden", "Konfiguration anwenden"), ("/snapshots", "Snapshots"),
+               ("/secrets", "Secrets"), ("/firewall", "Firewall"), ("/dns", "DNS"), ("/laeufe", "Läufe"))
+
+
+def admin_journal(since):
+    out = subprocess.run(["journalctl", "-t", "havora-admin", "-o", "json", "--since", since, "--no-pager"],
+                         capture_output=True, text=True, check=True).stdout
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def step_havora_admin():
+    """havora-admin an der Wurzel (ADR 0033): Ansichten, Aktion mit Audit, Nicht-Admin 403."""
+    d = ie.domain()
+    anna = ie.second_factor("e2e-anna")
+    for path, title in ADMIN_VIEWS:
+        status, _, data = admin_get(anna, path)
+        text = data.decode(errors="replace")
+        if status != 200 or f"<h1>{title}" not in text:
+            fail(f"Ansicht {path}: HTTP {status}, erwartet 200 mit Überschrift {title!r}: {text[:300]!r}")
+        if "Befehl gescheitert" in text:
+            fail(f"Ansicht {path}: Befehl gescheitert: {text[:400]!r}")
+        print(f"OK havora-admin {path}: 200 ({title})")
+    # Ändernde Aktion: apply über den Läufer (Formular-Token, Origin)
+    status, _, data = admin_get(anna, "/anwenden")
+    token = re.search(rb'name="csrf" value="([^"]+)"', data)
+    if not token:
+        fail("Formular-Token auf /anwenden fehlt")
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 2))
+    body = urllib.parse.urlencode({"csrf": token.group(1).decode()})
+    response, data = https("POST", f"admin.{d}", "/anwenden", body,
+                           {"Content-Type": "application/x-www-form-urlencoded", "Origin": f"https://admin.{d}",
+                            "Accept": "text/html"}, anna.cookies)
+    if response.status != 200:
+        fail(f"POST /anwenden: HTTP {response.status} {data[:300]!r}")
+    entries = []
+    for _ in range(30):
+        entries = [e for e in admin_journal(since) if e.get("HAVORA_ACTOR") == "e2e-anna"]
+        if any(e.get("HAVORA_RESULT") == "ok" for e in entries):
+            break
+        time.sleep(2)
+    ok = [e for e in entries if e.get("HAVORA_RESULT") == "ok"]
+    if not ok:
+        fail(f"kein Audit-Eintrag HAVORA_RESULT=ok von e2e-anna: {[e.get('MESSAGE') for e in entries]!r}")
+    if SOURCE and ok[-1].get("HAVORA_SOURCE_IP") != SOURCE:
+        fail(f"Audit HAVORA_SOURCE_IP {ok[-1].get('HAVORA_SOURCE_IP')!r}, erwartet {SOURCE}")
+    print(f"OK Aktion apply: Audit {ok[-1].get('MESSAGE')!r}, Quelle {ok[-1].get('HAVORA_SOURCE_IP')}")
+    # Ohne Formular-Token: abgewiesen
+    response, _ = https("POST", f"admin.{d}", "/anwenden", "csrf=falsch",
+                        {"Content-Type": "application/x-www-form-urlencoded", "Origin": f"https://admin.{d}"},
+                        anna.cookies)
+    if response.status != 403:
+        fail(f"POST ohne gültiges Token: HTTP {response.status}, erwartet 403")
+    print("OK POST ohne gültiges Formular-Token: 403")
+    bert = ie.second_factor("e2e-bert")
+    for path in ("/", "/module", "/laeufe"):
+        status, _, _ = admin_get(bert, path)
+        if status != 403:
+            fail(f"e2e-bert (keine Admin-Gruppe) an {path}: HTTP {status}, erwartet 403")
+    print("OK havora-admin: e2e-bert (keine Admin-Gruppe) 403")
+
+
+def step_havora_admin_extern():
+    """havora-admin von außen: 403 (havora-internal), auch mit 2FA und für Unterseiten."""
+    anna = ie.second_factor("e2e-anna")
+    for path in ("/", "/module", "/ad/", "/api/v1/auth/session"):
+        status, _, _ = admin_get(anna, path)
+        if status != 403:
+            fail(f"von außen {path} mit 2FA: HTTP {status}, erwartet 403")
+    print("OK von außen: /, /module, /ad/, /api/v1 jeweils 403 (auch mit 2FA)")
 
 
 def samadcon(session, method, path, body=None, headers=None):
@@ -321,6 +414,7 @@ def step_reachable():
 
 def main():
     steps = {"discovery": step_discovery, "headers": step_headers, "admin-extern": step_admin_extern,
+             "havora-admin": step_havora_admin, "havora-admin-extern": step_havora_admin_extern,
              "admin-intern": step_admin_intern, "samadcon-sso": step_samadcon_sso,
              "samadcon-reserved": step_samadcon_reserved, "bruteforce": step_bruteforce, "reachable": step_reachable,
              # Schritte aus identity-e2e.py, hier über Caddy
