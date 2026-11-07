@@ -147,7 +147,7 @@ if sut "test -f /usr/share/havora/modules/admin/module.yaml"; then
 	echo "== Verwaltungsoberfläche havora-admin an der Wurzel von admin.$domain (ADR 0033)"
 	check "Von außen: 403 für /, /module, /ad/, /api/v1 (auch mit 2FA)" mc e2e extern 192.0.2.8 havora-admin-extern
 	check "Aus lan: alle Ansichten 200, apply mit Audit-Eintrag, ohne Token 403, Nicht-Admin 403" mc e2e lan 172.31.99.7 havora-admin
-	check "Direkt auf 127.0.0.1:9480: gefälschter Remote-User 401" mc admin-direkt
+	check "Direkt am Proxy vorbei (Unix-Socket, kein TCP 9480): gefälschter Remote-User 401" mc admin-direkt
 	check "Sandbox unter systemd: ohne Neustart, keine Seccomp-Verstöße, Läufer ohne Fehler" mc admin-sandbox
 	check "Idempotenz danach" idempotent
 fi

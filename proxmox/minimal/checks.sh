@@ -383,14 +383,35 @@ realm-fest)
 	echo "OK validate und apply weisen die Änderung ab (Exit-Code $rc), smb.conf unverändert"
 	;;
 admin-direkt)
-	# havora-admin direkt auf 127.0.0.1:9480 am Proxy vorbei: gefälschter
-	# Remote-User ohne Cookie zählt nicht (401), healthz ohne Anmeldung
-	test "$(curl -s http://127.0.0.1:9480/healthz)" = ok
-	code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Remote-User: e2e-anna' -H 'Remote-Groups: Domain Admins' http://127.0.0.1:9480/)
+	# havora-admin am Proxy vorbei. Ab havora-admin 0.5.0 nur noch über den
+	# Unix-Socket /run/havora-proxy/admin.sock (root:hv-proxy 0660), kein
+	# TCP-Port 9480; ältere Pakete weiter über 127.0.0.1:9480
+	sock=/run/havora-proxy/admin.sock
+	if [ -S "$sock" ]; then
+		if ss -Hltn 'sport = :9480' | grep -q .; then
+			echo "TCP-Port 9480 offen:"; ss -Hltnp 'sport = :9480'; exit 1
+		fi
+		perm=$(stat -c '%A %U %G' "$sock")
+		[ "$perm" = "srw-rw---- root hv-proxy" ] || { echo "Socket $sock: $perm, erwartet srw-rw---- root hv-proxy"; exit 1; }
+		# fremder lokaler Nutzer kommt nicht an den Socket (curl: Exit-Code 7)
+		rc=0
+		runuser -u nobody -- curl -s -o /dev/null --unix-socket "$sock" http://admin/healthz || rc=$?
+		[ "$rc" = 7 ] || { echo "nobody erreicht den Socket (curl Exit-Code $rc)"; exit 1; }
+		cu() { curl --unix-socket "$sock" "$@"; }
+		base=http://admin
+		where="Socket $sock (kein TCP 9480, nobody abgewiesen)"
+	else
+		cu() { curl "$@"; }
+		base=http://127.0.0.1:9480
+		where="127.0.0.1:9480"
+	fi
+	# gefälschter Remote-User ohne Cookie zählt nicht (401), healthz ohne Anmeldung
+	test "$(cu -s "$base/healthz")" = ok
+	code=$(cu -s -o /dev/null -w '%{http_code}' -H 'Remote-User: e2e-anna' -H 'Remote-Groups: Domain Admins' "$base/")
 	[ "$code" = 401 ] || { echo "gefälschter Remote-User: HTTP $code, erwartet 401"; exit 1; }
-	code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Cookie: havora_session=gefaelscht' http://127.0.0.1:9480/module)
+	code=$(cu -s -o /dev/null -w '%{http_code}' -H 'Cookie: havora_session=gefaelscht' "$base/module")
 	[ "$code" = 302 ] || [ "$code" = 401 ] || { echo "falsches Cookie: HTTP $code, erwartet 302/401"; exit 1; }
-	echo "OK 127.0.0.1:9480: Remote-User ohne Cookie 401, falsches Cookie $code"
+	echo "OK $where: Remote-User ohne Cookie 401, falsches Cookie $code"
 	;;
 admin-sandbox)
 	# Sandbox unter echtem systemd: Webdienst läuft ohne Neustart, Läufer hat
