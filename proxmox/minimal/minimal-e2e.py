@@ -139,11 +139,23 @@ def step_admin_extern():
 def step_admin_intern():
     """admin.<domain> aus internal_networks: Anmeldung über Authelia, dann SAMADCON."""
     d = ie.domain()
-    status, headers, _ = admin_get()
-    location = headers.get("location", "")
-    if status != 302 or not location.startswith(f"https://sso.{d}/"):
-        fail(f"ohne Anmeldung: HTTP {status} {location[:100]}, erwartet 302 nach sso")
-    print(f"OK admin intern ohne Anmeldung: 302 nach {location.split('?')[0]}")
+    # Ohne Anmeldung führt jeder Pfad direkt zu Authelia, mit und ohne
+    # havora-admin (Wurzel ohne havora-admin erst ab havora-identity 0.39.0;
+    # vorher 302 auf /ad/ vor der Anmeldung). SAMADCON-Pfade (/ad/, /api/*,
+    # /assets/*, /favicon.svg) getrennt gemeldet: dort wäre es eine Lücke
+    for path in ("/ad/", "/api/v1/users", "/assets/index.js", "/favicon.svg", "/", "/irgendwas"):
+        status, headers, _ = admin_get(path=path)
+        location = headers.get("location", "")
+        if status == 302 and location.startswith(f"https://sso.{d}/"):
+            continue
+        if path in ("/", "/irgendwas"):
+            fail(f"ohne Anmeldung an {path}: HTTP {status} {location[:100]}, erwartet 302 nach sso "
+                 "(Weiterleitung vor der Anmeldung, havora-identity < 0.39.0?)")
+        fail(f"SICHERHEIT: SAMADCON-Pfad {path} ohne Anmeldung: HTTP {status} {location[:100]}, erwartet 302 nach sso")
+    status, headers, _ = admin_get(path="/ad")
+    if status != 308 or not headers.get("location", "").endswith("/ad/"):
+        fail(f"ohne Anmeldung an /ad: HTTP {status} {headers.get('location')}, erwartet 308 auf /ad/")
+    print(f"OK admin intern ohne Anmeldung: 302 nach https://sso.{d}/ an /, /ad/, /api/*, /assets/*, /favicon.svg; /ad nur 308 auf /ad/")
     one = ie.login("e2e-anna")
     status, _, _ = admin_get(one)
     if status not in (302, 401):
