@@ -61,8 +61,11 @@ memory)
 	;;
 status)
 	# status <ausnahme…>: havora status (Checkmk-Format) ohne WARN/CRIT außer
-	# den genannten Diensten; zeigt alles, was nicht OK ist
+	# den genannten Diensten; zeigt alles, was nicht OK ist. Immer
+	# ausgenommen: Havora Backup (Testserver ohne Replikation, CRIT nach
+	# Entscheidung 7d, havora-core >= 0.90.0)
 	shift
+	set -- "$@" "Havora Backup"
 	/usr/lib/check_mk_agent/local/havora >/tmp/full-status.txt
 	grep -E '^[123] ' /tmp/full-status.txt | cut -c1-220
 	bad=$(grep -E '^[123] ' /tmp/full-status.txt)
