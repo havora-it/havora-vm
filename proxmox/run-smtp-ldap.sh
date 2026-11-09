@@ -160,7 +160,7 @@ sut "systemd-run --unit=e2e-smtp-sink python3 /root/smtp-sink.py 10.77.0.1 1025 
 check "havora-ldap-e2e nach Neustart" id_e2e ldap-account e2e
 check "Nach Neustart: Dateiablage über Stalwart zum Smarthost (DKIM)" sh -c "s=\$(ssh $ssh_opts root@$ip 'python3 /root/smtp-e2e.py cloud-send pruefung@extern.example') && ssh $ssh_opts root@$ip \"python3 /root/smtp-e2e.py sink \$s 'Dateiablage <noreply@$domain>' dkim\""
 # Ausdruck des Wiederherstellungsschlüssels (ADR 0025) gehört nicht zu diesem Szenario
-check "Status ohne WARN/CRIT (außer Wiederherstellung, Mail-DNS/-Adressbuch, Hinweis ohne Virenscanner)" sut "! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Wiederherstellung' -e 'Havora Mail' -e 'Havora Konfiguration\" changes=0 ' | grep -E '^[123] '"
+check "Status ohne WARN/CRIT (außer Wiederherstellung, Backup, Mail-DNS/-Adressbuch, Hinweis ohne Virenscanner)" sut "! /usr/lib/check_mk_agent/local/havora | grep -v -e 'Havora Wiederherstellung' -e 'Havora Backup' -e 'Havora Mail' -e 'Havora Konfiguration\" changes=0 ' | grep -E '^[123] '"
 check "apply -n nach Neustart leer" idempotent
 
 echo "== DANE: Schlüssel des Wildcard-Zertifikats"

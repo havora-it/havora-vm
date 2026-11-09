@@ -190,14 +190,22 @@ signatur-locker)
 	exit $rc
 	;;
 status-gruen)
-	# havora status, --checkmk und --json ohne WARN/CRIT
+	# havora status, --checkmk und --json ohne WARN/CRIT; ausgenommen
+	# Havora Backup: Der Testserver repliziert nicht, das ist CRIT
+	# (Entscheidung 7d, havora-core >= 0.90.0) und wird hier gezielt geprüft
 	havora status >/tmp/e2e-status.txt || { cat /tmp/e2e-status.txt; exit 1; }
-	! havora status --checkmk | grep -E '^[123] ' || exit 1
-	! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] ' || exit 1
+	backup='keine Replikation eingerichtet (backup.zsync.enabled: false): die Daten liegen nur auf diesem Server, kein Backup'
+	grep -qxF "CRIT Backup: $backup" /tmp/e2e-status.txt || { echo "Tabelle ohne CRIT Backup"; exit 1; }
+	havora status --checkmk | grep -qxF "2 \"Havora Backup\" replication=0 $backup" || { echo "--checkmk ohne CRIT Backup"; exit 1; }
+	! havora status --checkmk | grep -v '"Havora Backup"' | grep -E '^[123] ' || exit 1
+	! /usr/lib/check_mk_agent/local/havora | grep -v '"Havora Backup"' | grep -E '^[123] ' || exit 1
 	havora status --json | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-bad = [c for c in d["checks"] if c["state"] != 0]
+backup = [c for c in d["checks"] if c["id"] == "backup"]
+if not backup or backup[0]["state"] != 2:
+    sys.exit("--json ohne CRIT backup: %r" % backup)
+bad = [c for c in d["checks"] if c["state"] != 0 and c["id"] != "backup"]
 print("Prüfungen:", len(d["checks"]), "nicht OK:", [(c["id"], c["state"]) for c in bad])
 sys.exit(1 if bad else 0)'
 	;;

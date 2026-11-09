@@ -174,7 +174,8 @@ echo "== S1: Installation aus Antwortdatei"
 check "havora validate" sut "havora validate"
 check "havora apply (Exit-Code 0)" sut "havora apply"
 check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
-check "Status: nichts WARN/CRIT" sut "! /usr/lib/check_mk_agent/local/havora | grep -E '^[123] '"
+# Havora Backup: Testserver ohne Replikation, CRIT (Entscheidung 7d)
+check "Status: nichts WARN/CRIT (außer Backup)" sut "! /usr/lib/check_mk_agent/local/havora | grep -v '\"Havora Backup\"' | grep -E '^[123] '"
 check "Namensschema: einziger Container von hv-identity ist havora-identity-samba" only_new_dc
 # Spalten: DIENST KOMPONENTE NUTZER ZUSTAND HEALTH IMAGE VERSION PORTS
 check "havora status: identity samba active/running healthy havora-identity/samba" sut "havora status >/tmp/status.txt && awk '\$1 == \"identity\" && \$2 == \"samba\" && \$4 == \"active/running\" && \$5 == \"healthy\" && \$6 == \"registry.havora-it.de/havora-identity/samba:4.24\"' /tmp/status.txt | grep -q ."
