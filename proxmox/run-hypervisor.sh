@@ -108,6 +108,7 @@ $(sed "s|__SSH_KEY__|$key|" "$here/hypervisor/havora.yaml" | sed 's/^/      /')
     permissions: "0600"
     content: |
       hypervisor_snapshot_token: "e2e-attrappe"
+      e2e_tsig: "e2e-attrappe-tsig"
 runcmd:
   - [sh, -c, "/usr/libexec/havora/hypervisor-setup >/root/setup.log 2>&1; echo \$? >/root/setup.rc"]
   - [sh, -c, "havora apply >/root/apply-first.log 2>&1; echo \$? >/root/apply-first.rc"]
@@ -145,8 +146,8 @@ pool_guard
 
 say "== Snapshot-Hook"
 check "havora snapshot manuell → Hook create" sut "havora snapshot manuell | grep -q '^Snapshot hv-manuell-' && grep -q '^hv-manuell-' /var/lib/e2e-snapshot-hook/list && grep -q 'token=gesetzt' /var/log/e2e-snapshot-hook.log"
-check "APT-Hook: Snapshot vor dpkg" sut "n=\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log); DEBIAN_FRONTEND=noninteractive apt-get -qq -y install --reinstall nano >/dev/null && test \$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log) -gt \$n"
-check "Aufräumen: höchstens keep (2) eigene" sut "havora snapshot manuell >/dev/null && havora snapshot manuell >/dev/null; test \$(grep -c '^hv-' /var/lib/e2e-snapshot-hook/list) -le 2"
+check "APT-Hook: Snapshot vor dpkg" sut "n=\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log 2>/dev/null); DEBIAN_FRONTEND=noninteractive apt-get -qq -y install --reinstall nano >/dev/null && test \"\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log)\" -gt \"\${n:-0}\""
+check "Aufräumen: höchstens keep (2) eigene" sut "havora snapshot manuell >/dev/null && havora snapshot manuell >/dev/null && test \"\$(grep -c '^hv-' /var/lib/e2e-snapshot-hook/list)\" -le 2"
 check "snapshot list zeigt die Snapshots des Hypervisors" sut "havora snapshot list | grep -q hv-manuell-"
 check "snapshot auto ohne Wirkung" sut "havora snapshot auto | grep -q 'plant der Hypervisor'"
 check "ZFS-Befehle brechen mit Hinweis ab (module purge)" sut "havora module purge oidctest -n 2>&1 | grep -q 'nur mit ZFS'"

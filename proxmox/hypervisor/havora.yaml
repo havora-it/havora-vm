@@ -9,6 +9,8 @@ customer:
   contact_email: it@example.org
   legal: {company: E2E Test, representative: Test, street: Weg 1, postal_code: "12345", city: Testheim, email: it@example.org}
 domain: {primary: e2e.example.org}
+# Ohne havora-proxy wird kein Zertifikat geholt; dns nur, weil validate es verlangt
+dns: {mode: delegated, provider: rfc2136, credentials: "secret:e2e_tsig"}
 server: {provider: generic, ptr: {managed: false}}
 storage:
   mode: hypervisor
