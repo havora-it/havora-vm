@@ -1,0 +1,35 @@
+# E2E Hypervisor-Modus (run-hypervisor.sh, ADR 0043): VM aus dem Cloud-Image,
+# Datenplatte ext4 unter /srv/hv, nur havora-core/-host/-firewall. Snapshot-
+# Hook als Attrappe (type command, e2e-snapshot-hook.sh): ohne eigene Rechte
+# auf dem Proxmox-Host. run-hypervisor.sh setzt den SSH-Schlüssel ein.
+schema_version: 1
+customer:
+  id: e2e-hv
+  name: E2E Hypervisor
+  contact_email: it@example.org
+  legal: {company: E2E Test, representative: Test, street: Weg 1, postal_code: "12345", city: Testheim, email: it@example.org}
+domain: {primary: e2e.example.org}
+# Ohne havora-proxy wird kein Zertifikat geholt; dns nur, weil validate es verlangt
+dns: {mode: delegated, provider: rfc2136, credentials: "secret:e2e_tsig"}
+server: {provider: generic, ptr: {managed: false}}
+storage:
+  mode: hypervisor
+  hypervisor:
+    snapshot:
+      type: command
+      command: /usr/local/sbin/e2e-snapshot-hook
+      timeout: 30
+      keep: 2
+access:
+  wireguard:
+    address: 10.77.0.1/24
+    peers:
+      - name: spille-admin
+        public_key: AxGtOOWDuGo6c8OEQ3Pw9vxF5aXZ8hYlNWDC/VMV2i0=
+        allowed_ips: [10.77.0.10/32]
+  internal_networks: [10.91.0.0/24]
+  ssh_authorized_keys:
+    - __SSH_KEY__
+users:
+  - {username: admin.test, given_name: Admin, surname: Test, admin: true}
+backup: {zsync: {enabled: false}}

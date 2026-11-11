@@ -1,0 +1,56 @@
+# Havora-Cloud-Image (ADR 0043): Debian genericcloud + Havora-Schicht, gebaut
+# mit image/build.sh im Container auf dem KVM-Runner. Push auf main →
+# Kanal testing, Tag v* → release. Ergebnis als Actions-Artefakt; Signatur
+# der SHA256SUMS (havora-sign) und Ablage in Pulp übernimmt havora-release
+# (vorbereitet, aktiv erst mit der Variable HAVORA_IMAGE_PUBLISH=true nach
+# Freigabe durch Thorsten, ADR 0043 F7).
+name: Cloud-Image
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["image/**", ".forgejo/workflows/image.yml"]
+  workflow_dispatch:
+
+jobs:
+  image:
+    runs-on: bashclub-kvm
+    env:
+      APT_PROXY: http://10.91.0.20:3142
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kanal und Version
+        run: |
+          case "$GITHUB_REF" in
+          refs/tags/v*) echo "CHANNEL=release" >>"$GITHUB_ENV"; echo "VERSION=${GITHUB_REF#refs/tags/v}" >>"$GITHUB_ENV" ;;
+          *) echo "CHANNEL=testing" >>"$GITHUB_ENV"; echo "VERSION=$(date -u +%Y%m%d).${{ github.run_number }}" >>"$GITHUB_ENV" ;;
+          esac
+      - name: Lint
+        run: |
+          podman run --rm -v "$PWD:/src:ro,z" docker.io/library/debian:trixie sh -c \
+            'apt-get update -qq && apt-get install -qq -y shellcheck >/dev/null && cd /src && shellcheck image/*.sh'
+      - name: Bauen
+        run: |
+          # testing: Havora-Pakete aus dem Übergangs-Pulp (apt.havora-it.de folgt)
+          if [ "$CHANNEL" = testing ]; then export HAVORA_APT_URI=http://192.168.221.6:8080/pulp/content/havora/testing; fi
+          rm -rf .out && CACHE="$HOME/.cache/havora-image" sh image/build.sh .out
+          cat .out/SHA256SUMS
+      - name: Artefakt
+        uses: actions/upload-artifact@v3
+        with:
+          name: havora-cloud-image
+          path: .out/
+          retention-days: 7
+      - name: Release anstoßen (havora-release, vorbereitet)
+        # Signieren (SHA256SUMS.asc mit havora-sign, ADR 0019) und Ablage im
+        # Pulp-Datei-Repository havora-image-<kanal> (repo.havora-it.de/image/)
+        # macht nur havora-release auf hv-sign (bauplan.md, Abschnitt 2);
+        # Art vmimage ist dort neu (wie iso: Dateien + signierte Prüfsummen)
+        if: vars.HAVORA_IMAGE_PUBLISH == 'true'
+        env:
+          RELEASE_TRIGGER_TOKEN: ${{ secrets.RELEASE_TRIGGER_TOKEN }}
+        run: |
+          channel=$CHANNEL; [ "$channel" = release ] && channel=stable
+          curl -fsS -X POST -H "Authorization: token $RELEASE_TRIGGER_TOKEN" -H "Content-Type: application/json" \
+            "$GITHUB_SERVER_URL/api/v1/repos/havora/havora-release/actions/workflows/release.yml/dispatches" \
+            -d "{\"ref\": \"main\", \"inputs\": {\"repo\": \"$GITHUB_REPOSITORY\", \"run_id\": \"$GITHUB_RUN_ID\", \"sha\": \"$GITHUB_SHA\", \"kind\": \"vmimage\", \"channel\": \"$channel\"}}"
