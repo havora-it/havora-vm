@@ -75,6 +75,27 @@ fe() { sut "python3 /root/e2e/full-e2e.py $*"; }
 # 192.0.2.7) bzw. vom Server selbst
 id_e2e() { sut "python3 /root/identity-e2e.py $*"; }
 mail_ext() { sut "ip netns exec extern env MAIL_ADDR=192.0.2.1 python3 /root/mail-e2e.py $*"; }
+# Aus dem internen Netz lan (access.internal_networks), z. B. Einlieferung 587 (immer intern, ADR 0042)
+mail_lan() { sut "ip netns exec lan env MAIL_ADDR=172.31.99.1 python3 /root/mail-e2e.py $*"; }
+# Ports aus einem Namespace: ports_ns <namespace> <adresse> offen|zu <port…>
+ports_ns() {
+	ns=$1 addr=$2 want=$3
+	shift 3
+	sut "ip netns exec $ns python3 - $addr $want $*" <<'PY'
+import socket, sys
+addr, want, ports = sys.argv[1], sys.argv[2], sys.argv[3:]
+bad = []
+for p in ports:
+    try:
+        socket.create_connection((addr, int(p)), 5).close()
+        state = "offen"
+    except OSError:
+        state = "zu"
+    print(f"OK {addr}:{p} {state}" if state == want else f"{addr}:{p} {state}, erwartet {want}")
+    bad += [p] if state != want else []
+sys.exit(1 if bad else 0)
+PY
+}
 mail_loc() { sut "MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py $*"; }
 vault_ext() { sut "ip netns exec extern env VAULT_ADDR=192.0.2.1 python3 /root/vault-e2e.py $*"; }
 vault_loc() { sut "VAULT_ADDR=127.0.0.1 python3 /root/vault-e2e.py $*"; }
@@ -108,7 +129,8 @@ nmap_extern() {
 		for f in 4 6; do
 			open=\$(grep -o '[0-9]*/open/tcp' /tmp/nmap\$f.txt | cut -d/ -f1 | sort -n | xargs)
 			echo \"MESSUNG nmap IPv\$f TCP offen: \$open\"
-			[ \"\$open\" = '25 80 443 465 587 993 3478 5349 7881' ] || rc=1
+			# ADR 0042: 80 (proxy.http) und 587 (mail.submission) nur intern
+			[ \"\$open\" = '25 443 465 993 3478 5349 7881' ] || rc=1
 		done
 		udp=\$(grep -o '[0-9]*/[a-z|]*/udp' /tmp/nmapu.txt | xargs)
 		echo \"MESSUNG nmap IPv4 UDP (Auswahl): \$udp\"
@@ -221,7 +243,7 @@ check "Dateiablage über Stalwart zum Smarthost, DKIM" sh -c "x=\$(ssh $ssh_opts
 check "Modulkonto: fremder Absender abgewiesen" smtp_e2e foreign-sender
 
 echo "== Mail (havora-mail)"
-check "Zustellung anna → bert über 587 (STARTTLS, Anmeldung, extern)" mail_ext submission e2e-anna e2e-bert
+check "Zustellung anna → bert über 587 (STARTTLS, Anmeldung, aus lan; 587 ist immer intern)" mail_lan submission e2e-anna e2e-bert
 check "IMAP-Abruf (993, extern)" mail_ext imap e2e-bert
 check "Geräte-Passwort im Webmailer: IMAP, SMTP, CardDAV; keine weiteren Zugänge" mail_loc device-password e2e-bert
 check "Eingehend über 25 (extern), kein offenes Relay" mail_ext inbound e2e-bert
@@ -285,7 +307,7 @@ echo "== Leichte Last: Office-Dokument offen, Chat, Mail"
 sut "rm -f /run/e2e-office-open; systemd-run --unit=e2e-office-hold python3 /root/e2e/full-e2e.py office-hold e2e-bert 240" >/dev/null 2>&1
 check "Dokument in Collabora offen" sut "timeout 180 sh -c 'until test -e /run/e2e-office-open; do sleep 3; done'"
 check "Chat unter Last" chat_ext chat e2e-carl
-check "Mail unter Last (587 → IMAP)" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec extern env MAIL_ADDR=192.0.2.1 python3 /root/mail-e2e.py submission e2e-bert e2e-anna && ip netns exec extern env MAIL_ADDR=192.0.2.1 python3 /root/mail-e2e.py imap e2e-anna'"
+check "Mail unter Last (587 → IMAP)" sh -c "ssh $ssh_opts root@$ip 'cd /; ip netns exec lan env MAIL_ADDR=172.31.99.1 python3 /root/mail-e2e.py submission e2e-bert e2e-anna && ip netns exec extern env MAIL_ADDR=192.0.2.1 python3 /root/mail-e2e.py imap e2e-anna'"
 # e2e.docx ist von Collabora gesperrt (WOPI): nur Anmeldung, kein Hochladen
 check "Dateiablage unter Last (Anmeldung per SSO)" cloud_ext login e2e-anna admin
 check "Speicher unter leichter Last (Dokument noch offen)" sh -c "ssh $ssh_opts root@$ip 'test -e /run/e2e-office-open' && ssh $ssh_opts root@$ip \"bash /root/e2e/full-checks.sh memory 'unter Last'\""
@@ -295,7 +317,9 @@ echo "== Chat sendet über Stalwart (Benachrichtigung über ungelesene Nachricht
 check "Mail von Synapse im Test-SMTP, DKIM-Signatur gültig" fe dkim Chat "$s_chat" 1200
 
 echo "== Firewall"
-check "nmap von außen: TCP 25/80/443/465/587/993/3478/5349/7881, UDP 3478/7882" nmap_extern
+check "nmap von außen: TCP 25/443/465/993/3478/5349/7881, UDP 3478/7882 (80, 587 intern)" nmap_extern
+check "Aus lan (intern): 80, 587, 443 offen" ports_ns lan 172.31.99.1 offen 80 587 443
+check "exposure list --live: Caddy und Ports wie Soll" sut "havora exposure list --live >/tmp/exposure-live.txt 2>&1; grep -E 'ABWEICHUNG|Caddy|Regelsatz' /tmp/exposure-live.txt; ! grep -q ABWEICHUNG /tmp/exposure-live.txt && grep -q 'Namen in Caddy wie Soll' /tmp/exposure-live.txt"
 check "SSH aus lan erreichbar" mc ssh-lan
 check "Samba aus lan erreichbar, von außen nicht" mc samba-netze "$ip"
 check "forward-Policy drop: Container auf 0.0.0.0 von außen nicht erreichbar" mc forward-drop
