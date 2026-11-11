@@ -90,7 +90,7 @@ cat >"$seeddir/user-data" <<U
 disable_root: false
 ssh_authorized_keys: ["$key"]
 fs_setup:
-  - {label: havora-data, filesystem: ext4, device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_havora-data, partition: none, overwrite: false}
+  - {label: havora-data, filesystem: ext4, device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1, partition: none, overwrite: false}
 mounts:
   - [LABEL=havora-data, /srv/hv, ext4, "defaults,nofail,x-systemd.device-timeout=30s", "0", "2"]
 write_files:
@@ -110,7 +110,7 @@ $(sed "s|__SSH_KEY__|$key|" "$here/hypervisor/havora.yaml" | sed 's/^/      /')
       hypervisor_snapshot_token: "e2e-attrappe"
 runcmd:
   - [sh, -c, "/usr/libexec/havora/hypervisor-setup >/root/setup.log 2>&1; echo \$? >/root/setup.rc"]
-  - [sh, -c, "havora apply --yes >/root/apply-first.log 2>&1; echo \$? >/root/apply-first.rc"]
+  - [sh, -c, "havora apply >/root/apply-first.log 2>&1; echo \$? >/root/apply-first.rc"]
 U
 genisoimage -quiet -output "$seed" -volid cidata -joliet -rock "$seeddir/user-data" "$seeddir/meta-data" \
 	"$seeddir/network-config" || { say "FEHLER Seed-ISO"; exit 1; }
@@ -121,7 +121,7 @@ trap cleanup EXIT
 qm create "$vmid" --name havora-e2e-hypervisor --memory 4096 --cores 2 --cpu host \
 	--net0 "virtio=$mac,bridge=vmbr1" --scsihw virtio-scsi-single --agent 1 --serial0 socket \
 	--scsi0 "local-lvm:0,import-from=$image,discard=on" \
-	--scsi1 "local-lvm:8,serial=havora-data,discard=on" \
+	--scsi1 "local-lvm:8,discard=on" \
 	--ide2 "local:iso/$(basename "$seed"),media=cdrom" --boot order=scsi0 >/dev/null ||
 	{ say "FEHLER qm create"; exit 1; }
 qm resize "$vmid" scsi0 8G >/dev/null
@@ -172,7 +172,7 @@ qm start "$vmid" >/dev/null
 wait_ssh || say "FEHLER SSH ohne Datenplatte (nofail?)"
 check "ohne Datenplatte: SSH erreichbar, havora-unlock gescheitert mit Hinweis, Status CRIT" sut "! findmnt /srv/hv >/dev/null && ! systemctl is-active -q havora-unlock.service && grep -q 'Datenplatte nicht eingehängt' /run/motd.d/havora-unlock && havora status --checkmk | grep -q '^2 \"Daten\"'"
 qm shutdown "$vmid" --timeout 120 >/dev/null 2>&1 || qm stop "$vmid" >/dev/null
-qm set "$vmid" --scsi1 "$data,serial=havora-data,discard=on" >/dev/null
+qm set "$vmid" --scsi1 "$data,discard=on" >/dev/null
 qm start "$vmid" >/dev/null
 wait_ssh || say "FEHLER SSH nach Wiederanschluss"
 check "Datenplatte wieder da: Daten OK, apply -n leer" sut "timeout 300 sh -c 'until systemctl is-active -q havora-unlock.service; do sleep 5; done'; havora status --checkmk | grep -q '^0 \"Daten\"' && havora apply -n | grep -qx 'Keine Änderungen.'"

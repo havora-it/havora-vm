@@ -3,7 +3,8 @@ falschem Token. Prüft nur Verbindung, Zertifikat (fingerprint) und Fehlermeldun
 braucht keine Rechte. Aufruf: pve-check.py <fingerprint> <vmid>; Ausgabe: Meldung."""
 import sys
 
-from havora import hypervisor
+sys.path.insert(0, "/usr/share/havora-core")     # wie /usr/bin/havora
+from havora import hypervisor  # noqa: E402
 
 TOKEN = "falsch-e2e-0000"
 settings = hypervisor.settings({
