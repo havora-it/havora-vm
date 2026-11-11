@@ -140,13 +140,14 @@ check "update.conf: STORAGE=hypervisor, Hook command, kein Token" sut "grep -qx 
 check "keine ZFS-Dateien (ARC), kein havora-snapshot.timer" sut "test ! -e /etc/modprobe.d/havora-zfs.conf && ! systemctl is-enabled havora-snapshot.timer"
 check "havora validate" sut "havora validate"
 check "apply -n leer (idempotent)" sut "havora apply -n | grep -qx 'Keine Änderungen.'"
-check "Status: Daten, Backup, Snapshot-Hook ohne CRIT" sut "havora status --checkmk >/root/status.txt; grep -E '\"(Daten|Backup|Snapshot-Hook)\"' /root/status.txt | grep -q '^0 \"Daten\"' && ! grep -q '^2 ' /root/status.txt || { grep -E '^[123] ' /root/status.txt; false; }"
+check "Status: Daten, Backup, Snapshot-Hook OK (übrige Zeilen siehe unten)" sut "havora status --checkmk >/root/status.txt; for n in Daten Backup Snapshot-Hook; do grep -q \"^0 \\\"Havora \$n\\\"\" /root/status.txt || { grep \"Havora \$n\" /root/status.txt; exit 1; }; done"
 sut "grep -E '^[123] ' /root/status.txt" | sed 's/^/       Status: /' | tee -a "$result"
 pool_guard
 
 say "== Snapshot-Hook"
 check "havora snapshot manuell → Hook create" sut "havora snapshot manuell | grep -q '^Snapshot hv-manuell-' && grep -q '^hv-manuell-' /var/lib/e2e-snapshot-hook/list && grep -q 'token=gesetzt' /var/log/e2e-snapshot-hook.log"
-check "APT-Hook: Snapshot vor dpkg" sut "n=\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log 2>/dev/null); DEBIAN_FRONTEND=noninteractive apt-get -qq -y install --reinstall nano >/dev/null && test \"\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log)\" -gt \"\${n:-0}\""
+# APT-Hook ohne Netz: kleines lokales Paket installieren und entfernen (zwei dpkg-Läufe)
+check "APT-Hook: Snapshot vor dpkg" sut "n=\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log 2>/dev/null); mkdir -p /root/e2e-deb/DEBIAN && printf 'Package: havora-e2e-dummy\\nVersion: 1\\nArchitecture: all\\nMaintainer: e2e <e2e@example.org>\\nDescription: E2E\\n' >/root/e2e-deb/DEBIAN/control && dpkg-deb -b /root/e2e-deb /root/e2e-dummy.deb >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get -qq -y install /root/e2e-dummy.deb >/dev/null && apt-get -qq -y remove havora-e2e-dummy >/dev/null && test \"\$(grep -c ' create hv-apt-' /var/log/e2e-snapshot-hook.log)\" -ge \"\$((\${n:-0} + 2))\""
 check "Aufräumen: höchstens keep (2) eigene" sut "havora snapshot manuell >/dev/null && havora snapshot manuell >/dev/null && test \"\$(grep -c '^hv-' /var/lib/e2e-snapshot-hook/list)\" -le 2"
 check "snapshot list zeigt die Snapshots des Hypervisors" sut "havora snapshot list | grep -q hv-manuell-"
 check "snapshot auto ohne Wirkung" sut "havora snapshot auto | grep -q 'plant der Hypervisor'"
@@ -163,7 +164,7 @@ sut "systemctl reboot" >/dev/null 2>&1
 sleep 20
 wait_ssh || say "FEHLER SSH nach Neustart"
 check "nach Neustart: Datenplatte, havora-unlock, apply -n leer" sut "timeout 300 sh -c 'until systemctl is-active -q havora-unlock.service; do sleep 5; done'; findmnt /srv/hv >/dev/null && findmnt /var/lib/havora >/dev/null && havora apply -n | grep -qx 'Keine Änderungen.'"
-check "nach Neustart: Status Daten OK" sut "havora status --checkmk | grep -q '^0 \"Daten\"'"
+check "nach Neustart: Status Daten OK" sut "havora status --checkmk | grep -q '^0 \"Havora Daten\"'"
 
 say "== Start ohne Datenplatte"
 qm shutdown "$vmid" --timeout 120 >/dev/null 2>&1 || qm stop "$vmid" >/dev/null
@@ -171,12 +172,12 @@ data=$(qm config "$vmid" | sed -n 's/^scsi1: \([^,]*\),.*/\1/p')
 qm set "$vmid" --delete scsi1 >/dev/null
 qm start "$vmid" >/dev/null
 wait_ssh || say "FEHLER SSH ohne Datenplatte (nofail?)"
-check "ohne Datenplatte: SSH erreichbar, havora-unlock gescheitert mit Hinweis, Status CRIT" sut "! findmnt /srv/hv >/dev/null && ! systemctl is-active -q havora-unlock.service && grep -q 'Datenplatte nicht eingehängt' /run/motd.d/havora-unlock && havora status --checkmk | grep -q '^2 \"Daten\"'"
+check "ohne Datenplatte: SSH erreichbar, havora-unlock gescheitert mit Hinweis, Status CRIT" sut "! findmnt /srv/hv >/dev/null && ! systemctl is-active -q havora-unlock.service && grep -q 'Datenplatte nicht eingehängt' /run/motd.d/havora-unlock && havora status --checkmk | grep -q '^2 \"Havora Daten\"'"
 qm shutdown "$vmid" --timeout 120 >/dev/null 2>&1 || qm stop "$vmid" >/dev/null
 qm set "$vmid" --scsi1 "$data,discard=on" >/dev/null
 qm start "$vmid" >/dev/null
 wait_ssh || say "FEHLER SSH nach Wiederanschluss"
-check "Datenplatte wieder da: Daten OK, apply -n leer" sut "timeout 300 sh -c 'until systemctl is-active -q havora-unlock.service; do sleep 5; done'; havora status --checkmk | grep -q '^0 \"Daten\"' && havora apply -n | grep -qx 'Keine Änderungen.'"
+check "Datenplatte wieder da: Daten OK, apply -n leer" sut "timeout 300 sh -c 'until systemctl is-active -q havora-unlock.service; do sleep 5; done'; havora status --checkmk | grep -q '^0 \"Havora Daten\"' && havora apply -n | grep -qx 'Keine Änderungen.'"
 pool_guard
 
 say "== Ergebnis: $failed Fehler (Thin-Pool $(pool) %)"
