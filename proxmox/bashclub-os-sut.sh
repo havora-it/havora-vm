@@ -62,8 +62,8 @@ if qm status "$vmid" >/dev/null 2>&1; then
 fi
 cmdline="boot=live components noprompt locales=de_DE.UTF-8 keyboard-layouts=de console=ttyS0,115200 console=tty0 bashclub.config=http://$host:$port/install.yaml"
 qm create "$vmid" --name havora-e2e-bashclub-os --memory "${MEMORY:-6144}" --cores 4 --machine q35 --bios ovmf \
-	--efidisk0 local-lvm:1,efitype=4m,pre-enrolled-keys=0 --scsihw virtio-scsi-single \
-	--net0 "virtio=$mac,bridge=vmbr1" --serial0 socket --scsi1 "local-lvm:${DISK:-20},discard=on" \
+	--efidisk0 ${STORAGE:-local-lvm}:1,efitype=4m,pre-enrolled-keys=0 --scsihw virtio-scsi-single \
+	--net0 "virtio=$mac,bridge=vmbr1" --serial0 socket --scsi1 "${STORAGE:-local-lvm}:${DISK:-20},discard=on" \
 	--watchdog model=i6300esb,action=reset \
 	--ide2 "local:iso/$(basename "$iso"),media=cdrom" --boot "order=ide2;scsi1" >/dev/null
 qm set "$vmid" --args "-kernel $work/vmlinuz -initrd $work/initrd.img -append '$cmdline'" >/dev/null

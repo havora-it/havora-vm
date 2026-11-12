@@ -47,7 +47,7 @@ build() {
 }
 
 rm -f "$out"/*.deb
-repos="core firewall crowdsec identity proxy"
+repos="core firewall crowdsec valkey identity proxy"
 [ -d "$ws/freehold-admin" ] && repos="$repos admin"
 for r in $repos; do
 	case $r in
@@ -56,6 +56,7 @@ for r in $repos; do
 	crowdsec) ref=${REF_CROWDSEC:-origin/main} ;;
 	identity) ref=${REF_IDENTITY:-origin/main} ;;
 	proxy) ref=${REF_PROXY:-origin/main} ;;
+	valkey) ref=${REF_VALKEY:-origin/main} ;;
 	admin) ref=${REF_ADMIN:-origin/main} ;;
 	esac
 	src=$(export_ref "freehold-$r" "$ref")
