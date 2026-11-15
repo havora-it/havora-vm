@@ -30,6 +30,13 @@ ip=${IP:-10.91.0.110}
 mac=${MAC:-52:54:00:91:01:10}
 infra=10.91.0.20
 alt=${ALT:-}
+# UMSTIEG=reihe: alter Stand hat schon havora-identity-samba, nur die
+# Samba-Reihe wechselt (SAMBA_ALT -> SAMBA_LINE, z. B. 4.24 -> 4.25)
+umstieg=${UMSTIEG:-namen}
+samba_line=${SAMBA_LINE:-4.24}
+samba_alt=${SAMBA_ALT:-4.24}
+alt_unit=samba-dc.service
+[ "$umstieg" = reihe ] && alt_unit=havora-identity-samba.service
 failed=0
 apt_uri=${CROWDSEC_APT_URI:-}
 upgrade_from=${CROWDSEC_UPGRADE_FROM:-}
@@ -120,7 +127,7 @@ else
 		qm stop "$vmid" >/dev/null 2>&1
 		qm destroy "$vmid" --purge >/dev/null || { echo "VM $vmid lässt sich nicht löschen"; exit 1; }
 	fi
-	qm clone "$template" "$vmid" --name havora-e2e-s1 >/dev/null || { echo "Klonen gescheitert"; exit 1; }
+	qm clone "$template" "$vmid" --name havora-e2e-s1 ${STORAGE:+--full --storage "$STORAGE"} >/dev/null || { echo "Klonen gescheitert"; exit 1; }
 	qm set "$vmid" --ipconfig0 "ip=$ip/24,gw=10.91.0.1" --memory 6144 --cores 4 \
 		--scsi1 local-lvm:20,discard=on >/dev/null || exit 1
 	qm start "$vmid" || exit 1
@@ -148,7 +155,7 @@ if [ -n "$alt" ]; then
 	# $pinned schon hier: crowdsec kommt mit dem alten Stand zuerst auf den Server
 	check "Alter Stand: Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/alt/*.deb $pinned"
 	check "Alter Stand: havora apply" sut "havora apply"
-	check "Alter Stand: DC healthy (samba-dc)" wait_dc 300 samba-dc.service
+	check "Alter Stand: DC healthy ($alt_unit)" wait_dc 300 $alt_unit
 	check "Alter Stand: AD-Nutzer e2e-umstieg anlegen" sut "samba-tool user add e2e-umstieg --random-password >/dev/null && samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' >/root/e2e-umstieg.guid && test -s /root/e2e-umstieg.guid"
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: alter Stand gescheitert ($failed Fehler)"; exit 1; }
 fi
@@ -162,8 +169,12 @@ if [ -n "$apt_uri" ]; then
 	sut "sed -i 's|^crowdsec:\$|crowdsec:\\n  apt: {uri: \"$apt_uri\"}|' /var/lib/havora/havora.yaml"
 fi
 if [ -n "$alt" ]; then
-	check "Umstieg: vor apply läuft der alte DC, Wrapper findet ihn" sut "systemctl --user -M hv-identity@ is-active -q samba-dc.service && samba-tool user show e2e-umstieg >/dev/null"
+	check "Umstieg: vor apply läuft der alte DC, Wrapper findet ihn" sut "systemctl --user -M hv-identity@ is-active -q $alt_unit && samba-tool user show e2e-umstieg >/dev/null"
+	if [ "$umstieg" = reihe ]; then
+	check "Umstieg: vor apply noch Samba $samba_alt" sut "samba-tool --version | grep -q '^$samba_alt\\.'"
+	else
 	check "Umstieg: apply -n zeigt den Wechsel" sut "havora apply -n >/tmp/umstieg.txt; grep -q 'samba-dc.container: entfernen' /tmp/umstieg.txt && grep -q 'havora-identity-samba.container: neu' /tmp/umstieg.txt"
+	fi
 fi
 # Testliste für crowdsec.blocklists (e2e): importiert werden nur 203.0.113.7
 # und 198.51.100.0/24; reservierte Netze, WireGuard-Peer, internes Netz und
@@ -178,12 +189,13 @@ check "Idempotenz: apply -n leer" sut "havora apply -n | grep -qx 'Keine Änderu
 check "Status: nichts WARN/CRIT (außer Backup)" sut "! /usr/lib/check_mk_agent/local/havora | grep -v '\"Havora Backup\"' | grep -E '^[123] '"
 check "Namensschema: einziger Container von hv-identity ist havora-identity-samba" only_new_dc
 # Spalten: DIENST KOMPONENTE NUTZER ZUSTAND HEALTH IMAGE VERSION PORTS
-check "havora status: identity samba active/running healthy havora-identity/samba" sut "havora status >/tmp/status.txt && awk '\$1 == \"identity\" && \$2 == \"samba\" && \$4 == \"active/running\" && \$5 == \"healthy\" && \$6 == \"registry.havora-it.de/havora-identity/samba:4.24\"' /tmp/status.txt | grep -q ."
+check "havora status: identity samba active/running healthy havora-identity/samba" sut "havora status >/tmp/status.txt && awk '\$1 == \"identity\" && \$2 == \"samba\" && \$4 == \"active/running\" && \$5 == \"healthy\" && \$6 == \"registry.havora-it.de/havora-identity/samba:$samba_line\"' /tmp/status.txt | grep -q ."
 sut "cat /tmp/status.txt" >"$out-status.txt" 2>&1
 check "havora logs identity-samba: Container und Dienste-Manager" sut "havora logs identity-samba -n 500 >/tmp/logs.txt && grep -q 'havora-identity-samba.service' /tmp/logs.txt && grep -v ' systemd\[' /tmp/logs.txt | grep -q ."
 check "samba-tool (Wrapper) domain info" sut "samba-tool domain info 127.0.0.1 | grep -qi 'ad.e2e.example.org'"
 if [ -n "$alt" ]; then
-	check "Umstieg: alte Quadlets und Units weg (samba-dc, samba-provision)" sut "! ls /etc/containers/systemd/users/\$(id -u hv-identity)/ | grep -v '^havora-identity-samba' && ! systemctl --user -M hv-identity@ cat samba-dc.service >/dev/null 2>&1"
+	[ "$umstieg" = reihe ] && check "Umstieg: DC läuft mit Samba $samba_line" sut "samba-tool --version | grep -q '^$samba_line\\.' && samba-tool dbcheck --cross-ncs >/tmp/dbcheck.txt 2>&1"
+	[ "$umstieg" = reihe ] || check "Umstieg: alte Quadlets und Units weg (samba-dc, samba-provision)" sut "! ls /etc/containers/systemd/users/\$(id -u hv-identity)/ | grep -v '^havora-identity-samba' && ! systemctl --user -M hv-identity@ cat samba-dc.service >/dev/null 2>&1"
 	check "Umstieg: AD-Nutzer e2e-umstieg mit derselben objectGUID" sut "samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' | cmp - /root/e2e-umstieg.guid"
 fi
 
