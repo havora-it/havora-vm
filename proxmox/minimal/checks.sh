@@ -89,17 +89,17 @@ netze)
 		ip -n extern route add default via 192.0.2.1
 		ip -n extern -6 route add default via 2001:db8:e2e::1
 	fi
-	ip netns list | grep -qw lan && exit 0
-	# Internes Netz "lan" (in access.internal_networks)
-	ip netns add lan
-	ip link add hv-lan type veth peer name hv-lan-ns
-	ip link set hv-lan-ns netns lan
+	# Internes Netz "lan": Seit freehold-proxy (tests/vm/checks.sh testnetz →
+	# lannetz) gibt es ihn schon mit 192.168.77.0/24 an hv-lan; früher hörte
+	# netze dann hier auf, und 172.31.99.0/24 (access.internal_networks)
+	# fehlte bis zum ersten Neustart (Volllauf 2026-11-12: alle Prüfungen aus
+	# lan liefen ins Leere). Jetzt: lan wie bei freehold-proxy (auch nach
+	# einem Neustart, sonst fehlt 192.168.77.1 in den Fakten und das Caddyfile
+	# weicht ab), dazu 172.31.99.0/24 auf derselben Leitung
+	ip netns list | grep -qw lan || bash "$dir/proxy-checks.sh" lannetz
+	ip -n lan -4 addr show dev hv-lan-ns | grep -q ' 172\.31\.99\.7/' && exit 0
 	ip addr add 172.31.99.1/24 dev hv-lan
-	ip link set hv-lan up
 	ip -n lan addr add 172.31.99.7/24 dev hv-lan-ns
-	ip -n lan link set hv-lan-ns up
-	ip -n lan link set lo up
-	ip -n lan route add default via 172.31.99.1
 	;;
 antwortdatei)
 	bash "$dir/proxy-checks.sh" antwortdatei

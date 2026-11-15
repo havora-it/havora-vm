@@ -34,6 +34,17 @@ access:
   # Netz-Namespace "extern" (192.0.2.0/24, 2001:db8:e2e::/64) auf dem Server,
   # intern zusätzlich "lan" (172.31.99.0/24)
   internal_networks: [10.91.0.0/24, 172.31.99.0/24]
+  # ADR 0042: Standard ist intern. Was der Gesamt-E2E von außen prüft, ist hier
+  # ausdrücklich öffentlich (wie bei einem Kunden mit Mailprogrammen, Webmail,
+  # Dateiablage, Chat und Passwortsafe von unterwegs). Bleiben intern:
+  # Einlieferung 587 (mail.submission), Port 80 (proxy.http), Verwaltung;
+  # sso und turn folgen den öffentlichen Diensten
+  exposure:
+    mail.clients: public
+    mail.webmail: public
+    cloud.files: public
+    chat.clients: public
+    vault.web: public
   ssh_authorized_keys:
     - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG92xvKlgB5j5ZyvT0D9pNs+80Hq3RnckhG4P4OYxlWs spike-host
 users:
