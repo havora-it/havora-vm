@@ -54,6 +54,32 @@ ssh root@pvebuild sh /root/minimal/run-minimal.sh /root/minimal/minimal-in
 ```
 
 
+## Szenario Volllauf (`volllauf/`)
+
+Regression aller Basismodule plus cloud, dms, meet und files aus havora-testing, so wie ein Kundenserver sie bekäme. Die Testdateien sind die des Gesamt-E2E, dazu `files-e2e.sh`, `exposure-e2e.sh` und `admin-e2e.py`.
+
+- `MODE=fresh` installiert gleich den neuesten Stand.
+- `MODE=upgrade` installiert erst die gepinnte Linie havora-core 0.109.0, hebt dann per `apt full-upgrade` an und erwartet apply-auto vom Timer.
+- Danach in beiden Modi:
+  - apply, `apply -n` leer, alles healthy;
+  - Firewall, `exposure list --live`, Status, Container-DNS;
+  - AD, TOTP, Mail;
+  - Dateiserver mit LAN-Adresse 10.91.0.182 (ARP, DNS-Eintrag);
+  - „Anwenden“ über havora-admin, zweites apply;
+  - Neustart mit Tang und dieselben Prüfungen erneut;
+  - zuletzt: kein Busfehler „Message recipient disconnected“ in apply bzw. apply-auto.
+- Die Antwortdatei legt Neustarts nach Updates in ein Wartungsfenster im Jahr 2099. Ein neuer Kernel aus bashclub testing startet den Server also nicht mitten im Lauf neu.
+
+Rahmen auf pvebuild:
+- VM 9481 / 10.91.0.181, Storage `e2e` (`STORAGE`);
+- `warte.sh` holt die gemeinsame Sperre `/run/havora-e2e-vm.lock` mit `flock -w`;
+- `run.sh` startet nur bei RAM ≤ 80 % und Pool ≤ 80 %, bricht ab 90 % ab und löscht die VM immer. Nach Fehlern bleibt sie höchstens `KEEP_MIN` Minuten stehen (Freigabe: `touch <lauf>-freigabe`).
+
+```sh
+sh proxmox/volllauf/start.sh <arbeitsbereich> v1 fresh   # lokal: Eingabe bauen, auf pvebuild einreihen
+sh proxmox/volllauf/hole.sh v1 /tmp                      # Ergebnis und Log holen
+```
+
 ## Szenario Wiederherstellung (`run-recovery.sh`)
 
 ADR 0025 auf zwei frischen VMs (Quelle und Backupziel), Tests aus `freehold-core/tests/vm` (siehe Tabelle oben). bashclub-zsync kommt aus `ZSYNC_APT` (Vorgabe `https://apt.bashclub.org/testing`). Das Log enthält die Testschlüssel der Wegwerf-VMs.
