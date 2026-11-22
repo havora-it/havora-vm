@@ -6,7 +6,7 @@
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
 #     freehold-crowdsec, freehold-valkey, freehold-identity, freehold-proxy
-#     (Git-Repos; valkey braucht havora-identity),
+#     (Git-Repos; havora-identity braucht havora-valkey),
 #     optional freehold-admin (Verwaltungsoberfläche, ADR 0033);
 #     gebaut wird je REF_<REPO> (Standard origin/main)
 #   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_VALKEY, REF_IDENTITY, REF_PROXY,
