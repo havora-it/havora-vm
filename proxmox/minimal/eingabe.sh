@@ -5,10 +5,12 @@
 #
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
-#     freehold-crowdsec, freehold-identity, freehold-proxy (Git-Repos),
+#     freehold-crowdsec, freehold-valkey, freehold-identity, freehold-proxy
+#     (Git-Repos; havora-identity braucht havora-valkey),
 #     optional freehold-admin (Verwaltungsoberfläche, ADR 0033);
 #     gebaut wird je REF_<REPO> (Standard origin/main)
-#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_IDENTITY, REF_PROXY, REF_ADMIN:
+#   REF_CORE, REF_FIREWALL, REF_CROWDSEC, REF_VALKEY, REF_IDENTITY, REF_PROXY,
+#   REF_ADMIN:
 #     andere Stände
 #   freehold-vm (dieses Repo) im aktuellen Stand
 set -eu
