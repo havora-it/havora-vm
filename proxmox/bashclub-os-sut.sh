@@ -61,7 +61,7 @@ if qm status "$vmid" >/dev/null 2>&1; then
 	qm destroy "$vmid" --purge >/dev/null
 fi
 cmdline="boot=live components noprompt locales=de_DE.UTF-8 keyboard-layouts=de console=ttyS0,115200 console=tty0 bashclub.config=http://$host:$port/install.yaml"
-qm create "$vmid" --name havora-e2e-bashclub-os --memory "${MEMORY:-6144}" --cores 4 --machine q35 --bios ovmf \
+qm create "$vmid" --name havora-e2e-bashclub-os --memory "${MEMORY:-6144}" --cores 4 --cpu host --machine q35 --bios ovmf \
 	--efidisk0 ${STORAGE:-local-lvm}:1,efitype=4m,pre-enrolled-keys=0 --scsihw virtio-scsi-single \
 	--net0 "virtio=$mac,bridge=vmbr1" --serial0 socket --scsi1 "${STORAGE:-local-lvm}:${DISK:-20},discard=on" \
 	--watchdog model=i6300esb,action=reset \
