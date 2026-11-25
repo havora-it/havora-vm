@@ -125,6 +125,8 @@ ca_restart() {
 # Container-DNS (havora-core >= 0.135.0) und Busfehler-Wackler (havora-core 0.136.1)
 container_dns() { sut "sh /root/e2e/volllauf-checks.sh container-dns"; }
 bus_wobble() { sut "sh /root/e2e/volllauf-checks.sh bus-wobble"; }
+# Neu seit 2026-11-16 (Beta-Vorprüfung 2026-11-25)
+vc() { sut "E2E_DOMAIN=$domain sh /root/e2e/volllauf-checks.sh $*"; }
 dump_diag() {
 	sut "havora status 2>&1 | grep -E 'WARN|CRIT|UNKNOWN' | cut -c1-220 | head -30; journalctl -p err --since -30min --no-pager -q | tail -15" 2>&1 | sed 's/^/       diag: /'
 }
@@ -215,6 +217,8 @@ else
 	echo "== Einrichtung (neuester Stand)"
 	phase NEU
 	check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
+	# vor ca_restart (startet certsync-refresh selbst): Fix turn#10
+	check "TURN: coturn liefert nach dem ersten Start das Wildcard (kein Platzhalter)" vc turn-cert
 	check "Test-CA im Host, Dienste neu gestartet" ca_restart
 	check "Alle Container healthy nach Neustart der Dienste" fc wait-healthy "$(now)" 600
 	mc smtp >/dev/null 2>&1
@@ -227,6 +231,9 @@ check "Firewall-Satz lädt (nft -c, Tabelle inet host, policy drop)" firewall_ok
 check "exposure list --live ohne Abweichung, Status Erreichbarkeit OK" ex live
 check "Status ohne WARN/CRIT (außer Backup, Wiederherstellung)" status_wait
 check "Container-DNS: Status OK, pasta-Container mit nameserver 169.254.1.1" container_dns
+check "Status: Schutzfunktionen OK, kein Hinweis Schutz abgeschaltet" vc protection
+check "Checkliste: havora rules ack, Punkt rules erledigt, keine Hinweise" vc checklist
+check "security.txt von außen auf einer öffentlichen Site (Expires in der Zukunft)" vc security-txt
 [ "$failed" -eq 0 ] || dump_diag
 check "AD-Nutzer e2e-anna (Domain Admins), e2e-bert" id_e2e users
 check "TOTP für e2e-anna (Code per Mail über Stalwart, IMAP)" id_e2e totp
@@ -241,8 +248,10 @@ check "Anwenden über havora-admin (admin.$domain, e2e-anna mit 2FA)" sut_long "
 check "Nach Anwenden: apply -n leer" idempotent
 check "Nach Anwenden: alle Container healthy" fc wait-healthy "$(now)" 600
 check "Nach Anwenden: identity vollständig aktiv" identity_up
+check "Verlauf der Antwortdatei: havora answers set nennt Pfad, alt, neu" vc answers-history
 check "Zweites havora apply (Shell) ohne Fehler" apply_full zwei
 check "Nach zweitem apply: alle Container healthy, identity aktiv" sh -c "ssh $ssh_opts root@$ip 'bash /root/e2e/full-checks.sh wait-healthy \$(date +%s) 600' && ssh $ssh_opts root@$ip \"systemctl --user -M hv-identity@ is-active havora-identity-samba.service havora-identity-authelia.service\""
+check "Nach zweitem apply: apply -n leer" idempotent
 check "Status ohne WARN/CRIT vor dem Neustart" status_wait
 [ "$failed" -eq 0 ] || dump_diag
 
