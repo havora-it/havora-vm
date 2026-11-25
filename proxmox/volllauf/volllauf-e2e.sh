@@ -189,6 +189,10 @@ if [ "$mode" = upgrade ]; then
 	mc smtp >/dev/null 2>&1
 	befund "ALT: Status ohne WARN/CRIT" status_wait
 	befund "ALT: apply -n leer (vor dem Upgrade)" idempotent
+	# Ausgangsdaten, die das Upgrade überstehen müssen (Testhilfen von main, darum Befund)
+	befund "ALT: AD-Nutzer e2e-anna, e2e-bert (identity-e2e)" id_e2e users
+	befund "ALT: Mail anna → bert (587) und IMAP" sh -c "ssh $ssh_opts root@$ip 'cd /; MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py submission e2e-anna e2e-bert && MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py imap e2e-bert'"
+	check "ALT: Ausgangsdaten (AD-Nutzer e2e-upgrade, Mail-Betreff, Freigabe, Datasets, Container)" vc data-before
 	sut "havora apply-auto show 2>&1 | head -5" | sed 's/^/       ALT apply-auto: /'
 
 	echo "== Upgrade auf den neuesten Stand von havora-testing"
@@ -202,6 +206,8 @@ if [ "$mode" = upgrade ]; then
 		check "Upgrade: alle Pakete auf dem Kandidaten von havora-testing" versions_latest
 	fi
 	sut "dpkg-query -W 'havora-*'" | tr '\n' ' ' | sed 's/^/       Stand: /;s/$/\n/'
+	check "Upgrade: Snapshot von rpool/hv vor dem dpkg-Lauf (APT-Hook)" vc apt-snapshots "$((t0 - 60))"
+	befund "Upgrade: Migration der Antwortdatei ausstehend (vor apply-auto)" vc migration-pending
 	check "Upgrade: apply ausstehend markiert (APT-Hook)" sut "test -e /var/lib/havora-apply/pending && havora apply-auto show 2>&1 | head -5"
 	# immediate: 300 s nach dem letzten dpkg-Lauf, Timer alle 5 min
 	t0=$(date +%s)
@@ -213,6 +219,10 @@ if [ "$mode" = upgrade ]; then
 	sut_long "timeout 3000 flock /run/havora/apply.lock true"
 	phase NEU
 	check "NEU: Zertifikat noch gültig, certsync" sh -c "ssh $ssh_opts root@$ip 'havora-mail certsync >/dev/null 2>&1; systemctl start havora-turn-certsync-refresh.service 2>/dev/null; true'"
+	check "Upgrade: Antwortdatei migriert (modul-stufen), validate ohne veraltet" vc migration-done
+	check "Upgrade: Daten erhalten (AD-Nutzer, Freigabe, Datasets)" vc data-after
+	check "Upgrade: Mail von vor dem Upgrade per IMAP da" sut "s=\$(cat /root/e2e-upgrade/mail-subject); test -n \"\$s\" && MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py imap e2e-bert \"\$s\""
+	check "TURN: coturn liefert das Wildcard (kein Platzhalter)" vc turn-cert
 else
 	echo "== Einrichtung (neuester Stand)"
 	phase NEU

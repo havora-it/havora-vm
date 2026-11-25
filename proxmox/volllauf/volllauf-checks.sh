@@ -21,6 +21,17 @@
 #   volllauf-checks.sh turn-cert       coturn liefert auf 5349 das Zertifikat aus
 #                                      /srv/hv/turn/tls, nicht den Platzhalter
 #                                      (havora-turn >= 0.2.1, wartet bis 7 min)
+#   MODE=upgrade:
+#   volllauf-checks.sh data-before     Ausgangsdaten in /root/e2e-upgrade: AD-Nutzer
+#                                      e2e-upgrade, Liste der AD-Nutzer, Betreff der
+#                                      Mail aus mail-e2e.json, Markierungsdatei in der
+#                                      Freigabe Projekte, Datasets, Container
+#   volllauf-checks.sh data-after      dasselbe nach dem Upgrade: nichts verloren
+#   volllauf-checks.sh apt-snapshots T Snapshot <pool>/hv@update-apt-* seit T
+#                                      (APT-Hook vor dem dpkg-Lauf); BE als Hinweis
+#   volllauf-checks.sh migration-pending   havora answers migrate --check: ausstehend
+#   volllauf-checks.sh migration-done      keine Migration mehr ausstehend, validate
+#                                          ohne „veraltet“, Verlauf nennt die Migration
 cd /
 case $1 in
 container-dns)
@@ -140,8 +151,74 @@ turn-cert)
 	[ -e /srv/hv/turn/tls/placeholder ] && { echo "Platzhalter noch da"; exit 1; }
 	[ -n "$served" ] && [ "$served" = "$file" ] || { echo "coturn liefert nicht die Datei: $served / $file"; exit 1; }
 	;;
+data-before|data-after)
+	d=/root/e2e-upgrade
+	mkdir -p "$d"
+	tag=${1#data-}
+	containers() {
+		for u in $(awk -F: '$1 ~ /^hv-/ {print $1}' /etc/passwd); do
+			uid=$(id -u "$u")
+			[ -d "/run/user/$uid" ] || continue
+			runuser -u "$u" -- env XDG_RUNTIME_DIR=/run/user/$uid podman ps --format "$u/{{.Names}}" 2>/dev/null
+		done | sort
+	}
+	share=$(zfs get -H -o value mountpoint rpool/hv/files/shares/Projekte 2>/dev/null)
+	if [ "$tag" = before ]; then
+		samba-tool user show e2e-upgrade >/dev/null 2>&1 || samba-tool user add e2e-upgrade --random-password >/dev/null || exit 1
+		python3 -c 'import json; print(json.load(open("/root/mail-e2e.json")).get("submission_subject", ""))' >"$d/mail-subject" 2>/dev/null
+		[ -n "$share" ] && [ -d "$share" ] && head -c 4096 /dev/urandom >"$share/upgrade-marker.bin" && sha256sum "$share/upgrade-marker.bin" >"$d/marker.sha256"
+	fi
+	samba-tool user list | sort >"$d/ad-$tag.txt"
+	zfs list -H -o name -r rpool/hv | sort >"$d/datasets-$tag.txt"
+	containers >"$d/containers-$tag.txt"
+	echo "OK $(wc -l <"$d/ad-$tag.txt") AD-Nutzer, $(wc -l <"$d/datasets-$tag.txt") Datasets, $(wc -l <"$d/containers-$tag.txt") Container"
+	[ "$tag" = before ] && {
+		echo "OK Mail-Betreff: $(cat "$d/mail-subject")"
+		[ -s "$d/marker.sha256" ] && echo "OK Markierung in $share" || echo "OK keine Freigabe Projekte ($share)"
+		exit 0
+	}
+	rc=0
+	lost=$(comm -23 "$d/ad-before.txt" "$d/ad-after.txt")
+	[ -z "$lost" ] && echo "OK alle AD-Nutzer von vorher da (e2e-upgrade: $(grep -cx e2e-upgrade "$d/ad-after.txt"))" || { echo "AD-Nutzer fehlen: $lost"; rc=1; }
+	lost=$(comm -23 "$d/datasets-before.txt" "$d/datasets-after.txt")
+	[ -z "$lost" ] && echo "OK alle Datasets von vorher da" || { echo "Datasets fehlen: $lost"; rc=1; }
+	lost=$(comm -23 "$d/containers-before.txt" "$d/containers-after.txt")
+	[ -z "$lost" ] && echo "OK alle Container von vorher laufen" || echo "OK Hinweis, Container von vorher laufen nicht (umbenannt?): $(echo $lost)"
+	comm -13 "$d/containers-before.txt" "$d/containers-after.txt" | tr '\n' ' ' | sed 's/^/OK neu: /;s/$/\n/'
+	if [ -s "$d/marker.sha256" ]; then
+		sha256sum -c --quiet "$d/marker.sha256" && echo "OK Markierungsdatei in der Freigabe unverändert" || { echo "Markierungsdatei fehlt bzw. verändert"; rc=1; }
+	else
+		echo "keine Markierungsdatei von vorher"; rc=1
+	fi
+	[ -s "$d/mail-subject" ] || { echo "kein Mail-Betreff von vorher"; rc=1; }
+	exit $rc
+	;;
+apt-snapshots)
+	t0=$2
+	pool=$(zfs list -H -o name rpool/hv >/dev/null 2>&1 && echo rpool)
+	n=0
+	for s in $(zfs list -H -p -t snapshot -o name,creation -d1 "$pool/hv" | awk -v t="$t0" '$1 ~ /@update-apt-/ && $2 >= t {print $1}'); do
+		echo "OK $s"
+		n=$((n + 1))
+	done
+	echo "OK $n Snapshots update-apt-* auf $pool/hv seit dem Start des Upgrades"
+	zfs list -H -p -t snapshot -o name,creation -r "$pool/ROOT" 2>/dev/null | awk -v t="$t0" '$2 >= t {print "OK Boot Environment: " $1}' | head -5
+	test "$n" -gt 0
+	;;
+migration-pending)
+	havora answers migrate --check 2>&1 | cut -c1-250
+	havora answers migrate --check 2>&1 | grep -q 'AUSSTEHEND'
+	;;
+migration-done)
+	havora answers migrate --check 2>&1 | cut -c1-250 | tee /tmp/volllauf-mig.txt
+	grep -q '^OK .*keine Migration nötig' /tmp/volllauf-mig.txt || exit 1
+	havora validate >/tmp/volllauf-validate.txt 2>&1
+	! grep -n 'veraltet' /tmp/volllauf-validate.txt || exit 1
+	ls /var/lib/havora/havora.yaml.* 2>/dev/null | head -3 | sed 's/^/OK Sicherung: /'
+	grep -n 'modules' /var/lib/havora/havora.yaml | cut -c1-200 | sed 's/^/OK Antwortdatei: /'
+	;;
 *)
-	echo "Aufruf: volllauf-checks.sh container-dns|bus-wobble|reboot-window|protection|checklist|security-txt|answers-history|turn-cert" >&2
+	echo "Aufruf: volllauf-checks.sh container-dns|bus-wobble|reboot-window|protection|checklist|security-txt|answers-history|turn-cert|data-before|data-after|apt-snapshots|migration-pending|migration-done" >&2
 	exit 2
 	;;
 esac
