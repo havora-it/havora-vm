@@ -62,6 +62,12 @@ write_files:
     content: |
       hypervisor_snapshot_token: "<UUID des Tokens>"
 
+# NO_COLOR=1: cloud-init hat auf der seriellen Konsole TERM=vt220 (keine
+# Farben), apt gibt den Maintainer-Skripten ein Terminal. Der postinst von
+# crowdsec-firewall-bouncer bricht dann bei `tput setaf` unter `set -e` ohne
+# Meldung ab (freehold-core#151). Ab havora-host 0.152.0 setzt das Image
+# NO_COLOR per Drop-in, havora ruft apt-get selbst mit NO_COLOR=1 auf; hier
+# zusätzlich für ältere Images und eigene apt-Aufrufe in runcmd.
 runcmd:
-  - [/usr/libexec/havora/hypervisor-setup]
-  - [havora, apply]
+  - [env, NO_COLOR=1, /usr/libexec/havora/hypervisor-setup]
+  - [env, NO_COLOR=1, havora, apply]

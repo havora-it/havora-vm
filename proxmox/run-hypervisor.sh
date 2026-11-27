@@ -110,8 +110,9 @@ $(sed "s|__SSH_KEY__|$key|" "$here/hypervisor/havora.yaml" | sed 's/^/      /')
       hypervisor_snapshot_token: "e2e-attrappe"
       e2e_tsig: "e2e-attrappe-tsig"
 runcmd:
-  - [sh, -c, "/usr/libexec/havora/hypervisor-setup >/root/setup.log 2>&1; echo \$? >/root/setup.rc"]
-  - [sh, -c, "havora apply >/root/apply-first.log 2>&1; echo \$? >/root/apply-first.rc"]
+  # NO_COLOR=1 gegen den Abbruch von tput unter TERM=vt220 (freehold-core#151)
+  - [sh, -c, "export NO_COLOR=1; /usr/libexec/havora/hypervisor-setup >/root/setup.log 2>&1; echo \$? >/root/setup.rc"]
+  - [sh, -c, "export NO_COLOR=1; havora apply >/root/apply-first.log 2>&1; echo \$? >/root/apply-first.rc"]
 U
 genisoimage -quiet -output "$seed" -volid cidata -joliet -rock "$seeddir/user-data" "$seeddir/meta-data" \
 	"$seeddir/network-config" || { say "FEHLER Seed-ISO"; exit 1; }
