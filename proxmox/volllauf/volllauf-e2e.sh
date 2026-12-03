@@ -125,6 +125,8 @@ ca_restart() {
 # Container-DNS (havora-core >= 0.135.0) und Busfehler-Wackler (havora-core 0.136.1)
 container_dns() { sut "sh /root/e2e/volllauf-checks.sh container-dns"; }
 bus_wobble() { sut "sh /root/e2e/volllauf-checks.sh bus-wobble"; }
+# Neu seit 2026-11-16 (Beta-Vorprüfung 2026-11-25)
+vc() { sut "E2E_DOMAIN=$domain sh /root/e2e/volllauf-checks.sh $*"; }
 dump_diag() {
 	sut "havora status 2>&1 | grep -E 'WARN|CRIT|UNKNOWN' | cut -c1-220 | head -30; journalctl -p err --since -30min --no-pager -q | tail -15" 2>&1 | sed 's/^/       diag: /'
 }
@@ -187,6 +189,10 @@ if [ "$mode" = upgrade ]; then
 	mc smtp >/dev/null 2>&1
 	befund "ALT: Status ohne WARN/CRIT" status_wait
 	befund "ALT: apply -n leer (vor dem Upgrade)" idempotent
+	# Ausgangsdaten, die das Upgrade überstehen müssen (Testhilfen von main, darum Befund)
+	befund "ALT: AD-Nutzer e2e-anna, e2e-bert (identity-e2e)" id_e2e users
+	befund "ALT: Mail anna → bert (587) und IMAP" sh -c "ssh $ssh_opts root@$ip 'cd /; MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py submission e2e-anna e2e-bert && MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py imap e2e-bert'"
+	check "ALT: Ausgangsdaten (AD-Nutzer e2e-upgrade, Mail-Betreff, Freigabe, Datasets, Container)" vc data-before
 	sut "havora apply-auto show 2>&1 | head -5" | sed 's/^/       ALT apply-auto: /'
 
 	echo "== Upgrade auf den neuesten Stand von havora-testing"
@@ -200,6 +206,8 @@ if [ "$mode" = upgrade ]; then
 		check "Upgrade: alle Pakete auf dem Kandidaten von havora-testing" versions_latest
 	fi
 	sut "dpkg-query -W 'havora-*'" | tr '\n' ' ' | sed 's/^/       Stand: /;s/$/\n/'
+	check "Upgrade: Snapshot von rpool/hv vor dem dpkg-Lauf (APT-Hook)" vc apt-snapshots "$((t0 - 60))"
+	befund "Upgrade: Migration der Antwortdatei ausstehend (vor apply-auto)" vc migration-pending
 	check "Upgrade: apply ausstehend markiert (APT-Hook)" sut "test -e /var/lib/havora-apply/pending && havora apply-auto show 2>&1 | head -5"
 	# immediate: 300 s nach dem letzten dpkg-Lauf, Timer alle 5 min
 	t0=$(date +%s)
@@ -211,10 +219,16 @@ if [ "$mode" = upgrade ]; then
 	sut_long "timeout 3000 flock /run/havora/apply.lock true"
 	phase NEU
 	check "NEU: Zertifikat noch gültig, certsync" sh -c "ssh $ssh_opts root@$ip 'havora-mail certsync >/dev/null 2>&1; systemctl start havora-turn-certsync-refresh.service 2>/dev/null; true'"
+	check "Upgrade: Antwortdatei migriert (modul-stufen), validate ohne veraltet" vc migration-done
+	check "Upgrade: Daten erhalten (AD-Nutzer, Freigabe, Datasets)" vc data-after
+	check "Upgrade: Mail von vor dem Upgrade per IMAP da" sut "s=\$(cat /root/e2e-upgrade/mail-subject); test -n \"\$s\" && MAIL_ADDR=127.0.0.1 python3 /root/mail-e2e.py imap e2e-bert \"\$s\""
+	check "TURN: coturn liefert das Wildcard (kein Platzhalter)" vc turn-cert
 else
 	echo "== Einrichtung (neuester Stand)"
 	phase NEU
 	check "Zertifikat *.$domain von der ACME-CA" pc zertifikat
+	# vor ca_restart (startet certsync-refresh selbst): Fix turn#10
+	check "TURN: coturn liefert nach dem ersten Start das Wildcard (kein Platzhalter)" vc turn-cert
 	check "Test-CA im Host, Dienste neu gestartet" ca_restart
 	check "Alle Container healthy nach Neustart der Dienste" fc wait-healthy "$(now)" 600
 	mc smtp >/dev/null 2>&1
@@ -227,6 +241,9 @@ check "Firewall-Satz lädt (nft -c, Tabelle inet host, policy drop)" firewall_ok
 check "exposure list --live ohne Abweichung, Status Erreichbarkeit OK" ex live
 check "Status ohne WARN/CRIT (außer Backup, Wiederherstellung)" status_wait
 check "Container-DNS: Status OK, pasta-Container mit nameserver 169.254.1.1" container_dns
+check "Status: Schutzfunktionen OK, kein Hinweis Schutz abgeschaltet" vc protection
+check "Checkliste: havora rules ack, Punkt rules erledigt, keine Hinweise" vc checklist
+check "security.txt von außen auf einer öffentlichen Site (Expires in der Zukunft)" vc security-txt
 [ "$failed" -eq 0 ] || dump_diag
 check "AD-Nutzer e2e-anna (Domain Admins), e2e-bert" id_e2e users
 check "TOTP für e2e-anna (Code per Mail über Stalwart, IMAP)" id_e2e totp
@@ -241,8 +258,10 @@ check "Anwenden über havora-admin (admin.$domain, e2e-anna mit 2FA)" sut_long "
 check "Nach Anwenden: apply -n leer" idempotent
 check "Nach Anwenden: alle Container healthy" fc wait-healthy "$(now)" 600
 check "Nach Anwenden: identity vollständig aktiv" identity_up
+check "Verlauf der Antwortdatei: havora answers set nennt Pfad, alt, neu" vc answers-history
 check "Zweites havora apply (Shell) ohne Fehler" apply_full zwei
 check "Nach zweitem apply: alle Container healthy, identity aktiv" sh -c "ssh $ssh_opts root@$ip 'bash /root/e2e/full-checks.sh wait-healthy \$(date +%s) 600' && ssh $ssh_opts root@$ip \"systemctl --user -M hv-identity@ is-active havora-identity-samba.service havora-identity-authelia.service\""
+check "Nach zweitem apply: apply -n leer" idempotent
 check "Status ohne WARN/CRIT vor dem Neustart" status_wait
 [ "$failed" -eq 0 ] || dump_diag
 
