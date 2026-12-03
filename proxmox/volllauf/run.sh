@@ -25,6 +25,8 @@ p=$(pool)
 [ "$p" -le "${POOL_START:-80}" ] && [ "$(lvm)" -le 80 ] || { echo "$(date +%H:%M) Pool $p % > ${POOL_START:-80} %, warte" >>"$dir/$lauf-warte.txt"; exit 98; }
 qm status "$vmid" >/dev/null 2>&1 && { echo "FEHLER VM $vmid existiert" >>"$res"; exit 97; }
 ping -c1 -W1 "$ip" >/dev/null 2>&1 && { echo "FEHLER $ip belegt" >>"$res"; exit 97; }
+# Zweite Adresse des Dateiservers (files.address in havora.yaml)
+ping -c1 -W1 10.91.0.182 >/dev/null 2>&1 && { echo "FEHLER 10.91.0.182 belegt" >>"$res"; exit 97; }
 echo "== Start $(date '+%F %H:%M'), Pool $p %, MODE=${MODE:-upgrade}" >"$res"
 STORAGE=${STORAGE:-e2e} VMID=$vmid IP=$ip MAC=${MAC:-52:54:00:91:04:81} PORT=${PORT:-8481} KEEP=1 timeout 18000 sh "$dir/eingabe/${SCRIPT:-volllauf-e2e.sh}" "$dir/eingabe" >"$log" 2>&1 &
 pid=$!
