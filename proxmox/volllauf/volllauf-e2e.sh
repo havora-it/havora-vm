@@ -119,8 +119,11 @@ reboot_healthy() {
 	return 1
 }
 # Test-CA (Pebble) im Host; Dienste lesen sie beim Start
+# Danach certsync-refresh einmal selbst anstoßen und auf Stalwart warten: Der Lauf
+# setzt den Timer (OnUnitActiveSec=15min) zurück, so fällt kein Neustart von
+# Stalwart wegen der neuen ca-bundle in die Mail-Prüfungen (Volllauf 2026-12-03)
 ca_restart() {
-	sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-identity@ restart havora-identity-authelia.service && systemctl --user -M hv-vault@ restart havora-vault-vaultwarden.service && systemctl --user -M hv-chat@ restart havora-chat-mas.service havora-chat-lk-jwt.service && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service && systemctl --user -M hv-dms@ restart havora-dms-paperless.service && systemctl --user -M hv-meet@ restart havora-meet-api.service && havora-mail certsync && systemctl --user -M hv-mail@ restart havora-mail-bulwark.service && systemctl start havora-turn-certsync-refresh.service && test ! -e /srv/hv/mail/tls/placeholder"
+	sut "cp /root/e2e-acme-root.pem /usr/local/share/ca-certificates/e2e-acme.crt && update-ca-certificates >/dev/null && systemctl --user -M hv-identity@ restart havora-identity-authelia.service && systemctl --user -M hv-vault@ restart havora-vault-vaultwarden.service && systemctl --user -M hv-chat@ restart havora-chat-mas.service havora-chat-lk-jwt.service && systemctl --user -M hv-cloud@ restart havora-cloud-collabora.service havora-cloud-opencloud.service && systemctl --user -M hv-dms@ restart havora-dms-paperless.service && systemctl --user -M hv-meet@ restart havora-meet-api.service && havora-mail certsync && systemctl --user -M hv-mail@ restart havora-mail-bulwark.service && systemctl start havora-turn-certsync-refresh.service && test ! -e /srv/hv/mail/tls/placeholder && systemctl start havora-mail-certsync-refresh.service && for _ in \$(seq 36); do systemctl --user -M hv-mail@ is-active -q havora-mail-stalwart.service && break; sleep 5; done && systemctl --user -M hv-mail@ is-active -q havora-mail-stalwart.service"
 }
 # Container-DNS (havora-core >= 0.135.0) und Busfehler-Wackler (havora-core 0.136.1)
 container_dns() { sut "sh /root/e2e/volllauf-checks.sh container-dns"; }
