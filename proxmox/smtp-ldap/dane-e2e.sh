@@ -47,7 +47,7 @@ wait_served() {
 pebble_up() {
 	timeout 3 bash -c '</dev/tcp/127.0.0.1/14000' 2>/dev/null && return 0
 	systemd-run --unit e2e-pebble-neu -E PEBBLE_VA_NOSLEEP=1 -E PEBBLE_WFE_NONCEREJECT=0 \
-		/usr/bin/pebble -config /etc/pebble/pebble.json -dnsserver 127.0.1.53:53 >/dev/null
+		/usr/bin/pebble -config /etc/pebble/pebble.json -dnsserver 127.0.2.53:53 >/dev/null
 	sleep 3
 	rm -rf "$data"/acme/*/users
 }
@@ -88,7 +88,7 @@ erneuerung)
 	P
 	systemctl stop e2e-pebble.service e2e-pebble-neu.service e2e-pebble-kurz.service 2>/dev/null
 	systemd-run --unit e2e-pebble-kurz -E PEBBLE_VA_NOSLEEP=1 -E PEBBLE_WFE_NONCEREJECT=0 \
-		/usr/bin/pebble -config /etc/pebble/pebble.json -dnsserver 127.0.1.53:53 >/dev/null
+		/usr/bin/pebble -config /etc/pebble/pebble.json -dnsserver 127.0.2.53:53 >/dev/null
 	sleep 3
 	rm -rf "$data"/acme/*/users "$crt" "$dir/$name.json"
 	caddy restart || fail "Caddy startet nicht"
