@@ -1,7 +1,8 @@
 #!/bin/sh
 # Eingabe für run-minimal.sh zusammenstellen (lokal, mit podman): Pakete der
 # Minimal-Ausstattung aus den Repos bauen wie die CI (dpkg-buildpackage in
-# debian:trixie), Testdateien aus den Repos dazulegen.
+# debian:trixie), havora-archive-keyring und havora-schema aus
+# havora-testing laden, Testdateien aus den Repos dazulegen.
 #
 # Aufruf: eingabe.sh <arbeitsbereich> <ziel>
 #   <arbeitsbereich>: Verzeichnis mit freehold-core, freehold-firewall,
@@ -78,6 +79,23 @@ for r in $repos; do
 		cp "$src/tests/vm/backend.py" "$out/"
 		;;
 	esac
+done
+# Abhängigkeiten von havora-host ohne eigenen Bau hier (havora-archive-keyring,
+# havora-schema) aus havora-testing, signiert geprüft von apt im Bau-Image.
+# HAVORA_TESTING: Quelle (Standard Pulp; vom Laptop aus nicht erreichbar,
+# gebaut wird auf pvebuild)
+testing=${HAVORA_TESTING:-http://192.168.221.6:8080/pulp/content/havora/testing}
+curl -fsSL -o "$work/testing.asc" https://apt.bashclub.org/gpg/bashclub.asc
+mkdir -p "$work/deb-testing"
+rm -f "$out"/havora-archive-keyring_*.deb "$out"/havora-schema_*.deb
+podman run --rm -v "$work/testing.asc:/testing.asc:ro,Z" -v "$work/deb-testing:/out:Z" "$image" sh -c "
+	set -e
+	echo 'deb [signed-by=/testing.asc] $testing trixie main' >/etc/apt/sources.list.d/havora-testing.list
+	apt-get update -qq >/dev/null
+	cd /out && apt-get download -qq havora-archive-keyring havora-schema"
+cp "$work/deb-testing"/*.deb "$out/"
+for f in "$work/deb-testing"/*.deb; do
+	echo "havora-testing $(dpkg-deb -f "$f" Package) $(dpkg-deb -f "$f" Version)" >>"$out/staende.txt.neu"
 done
 mv "$out/staende.txt.neu" "$out/staende.txt"
 cp "$proxmox/sut-prepare.sh" "$proxmox/bashclub-os-sut.sh" "$proxmox/s1/crowdsec-checks.sh" "$out/"
