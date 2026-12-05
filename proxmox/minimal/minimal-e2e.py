@@ -281,9 +281,11 @@ def audit_entries(action):
 
 
 def step_samadcon_reserved():
-    """SAMADCON 0.6.27 (havora-identity: SAMADCON_RESERVED_*, SAMADCON_PROTECTED_OUS): havora-* abgewiesen, Havora-System nur lesbar."""
+    """SAMADCON 0.6.27 (havora-identity: SAMADCON_RESERVED_*, SAMADCON_PROTECTED_OUS): havora-* abgewiesen, System-OU nur lesbar."""
     user = "e2e-anna"
-    ou = f"OU=Havora-System,{ie.base_dn()}"
+    # Geschützt ist die System-OU des Baums (ADR 0052: OU=System,OU=Havora,
+    # alter Baum OU=Havora-System), der Platzhalter liegt in der OU reservierter Namen
+    ou = ie.directory_dn("system")
     anna = ie.second_factor(user)
     status, data = samadcon(anna, "POST", "/api/v1/auth/login",
                             {"username": user, "password": ie.state()["users"][user]})
@@ -311,7 +313,7 @@ def step_samadcon_reserved():
         fail(f"Nutzer in {ou} über SAMADCON: HTTP {status} {data[:300]!r}, erwartet protected_ou")
     placeholders = [line for line in ie.samba("user", "list").split() if line.lower() == "havora-admin"]
     if placeholders:
-        dn = f"CN=havora-admin,{ou}"
+        dn = f"CN=havora-admin,{ie.directory_dn('reserved')}"
         status, data = samadcon(anna, "POST", "/api/v1/users/password?" + urllib.parse.urlencode({"dn": dn}),
                                 {"password": ie.new_password(), "must_change": False})
         if status < 400 or b"protected_ou" not in data:
