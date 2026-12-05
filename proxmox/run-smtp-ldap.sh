@@ -132,7 +132,7 @@ check "Idempotenz" idempotent
 # Laufzeit ausstellen, die Stalwart als abgelaufen verwirft
 echo "== Mit havora-mail: Module über Stalwart, smtp ist Smarthost"
 check "havora-mail installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/e2e/mail/*.deb"
-answers 'd["mail"]={"log_level": "info", "dns_check": {"resolvers": ["127.0.1.53:53"]}}'
+answers 'd["mail"]={"log_level": "info", "dns_check": {"resolvers": ["127.0.2.53:53"]}}'
 check "havora apply (zweiter Durchlauf mit den App-Passwörtern)" sut "havora apply >/root/apply-mail.txt 2>&1; rc=\$?; tail -5 /root/apply-mail.txt; test \$rc = 0"
 check "Idempotenz: apply -n leer" idempotent
 check "Stalwart healthy" healthy mail "stalwart"
