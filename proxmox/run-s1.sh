@@ -107,6 +107,11 @@ identity_containers() { sut 'runuser -u hv-identity -- env XDG_RUNTIME_DIR=/run/
 # Genau ein Container: der DC unter dem Namen nach dem Schema (die
 # Provisionierung läuft mit --rm und verschwindet)
 only_new_dc() { [ "$(identity_containers)" = havora-identity-samba ]; }
+# Update-Pfad (ALT=): Dienste überstehen das Paket-Update ohne apply
+# (freehold-core#190). Prüfskript aus <eingabe> oder neben diesem Skript
+upd_script="$input/update-checks.sh"
+[ -e "$upd_script" ] || upd_script="$(dirname "$0")/s1/update-checks.sh"
+upd() { timeout 900 ssh $ssh_opts "root@$ip" "sh -s $1" <"$upd_script"; }
 # Prüfung von havora-crowdsec; Zeilen mit MESSUNG zeigen Messwerte
 cs() {
 	sut "sh /root/crowdsec-checks.sh $*" >"$out-cs.txt" 2>&1
@@ -158,8 +163,12 @@ if [ -n "$alt" ]; then
 	check "Alter Stand: DC healthy ($alt_unit)" wait_dc 300 $alt_unit
 	check "Alter Stand: AD-Nutzer e2e-umstieg anlegen" sut "samba-tool user add e2e-umstieg --random-password >/dev/null && samba-tool user show e2e-umstieg --attributes=objectGUID | grep '^objectGUID:' >/root/e2e-umstieg.guid && test -s /root/e2e-umstieg.guid"
 	[ "$failed" -eq 0 ] || { echo "== Abbruch: alter Stand gescheitert ($failed Fehler)"; exit 1; }
+	check "Alter Stand: aktive Units gemerkt" upd vorher
 fi
 check "Pakete installieren" sut "DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -qq -y /root/*.deb $pinned"
+if [ -n "$alt" ]; then
+	check "Update ohne apply: vorher aktive Units laufen, nichts failed, Container-DNS antwortet, Container healthy" upd nachher
+fi
 # Ohne Grundlage sind alle weiteren Prüfungen wertlos
 [ "$failed" -eq 0 ] || { echo "== Abbruch: Aufbau gescheitert ($failed Fehler)"; exit 1; }
 # Anderer Kanal des Spiegels auch in der Antwortdatei, sonst stellte apply
