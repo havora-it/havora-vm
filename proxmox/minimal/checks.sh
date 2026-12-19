@@ -284,14 +284,19 @@ bruteforce-authelia)
 	py extern 192.0.2.7 bruteforce 6
 	wait_for 60 sh -c "cscli decisions list -i 192.0.2.7 -o raw | grep -q 'havora/identity-login-bf'" || { echo "keine Decision havora/identity-login-bf für 192.0.2.7"; cscli alerts list; exit 1; }
 	echo "MESSUNG Sperre 192.0.2.7: $(decided 192.0.2.7)"
-	sperrseite() {
+	gesperrt() {
 		[ "$(ip netns exec extern curl -sk -o /tmp/e2e-sperrseite.html -w '%{http_code}' --max-time 5 \
-			--interface 192.0.2.7 --resolve "sso.$domain:443:192.0.2.1" "https://sso.$domain/")" = 403 ] &&
-			grep -q 'Zugang vorübergehend gesperrt' /tmp/e2e-sperrseite.html
+			--interface 192.0.2.7 --resolve "sso.$domain:443:192.0.2.1" "https://sso.$domain/")" = 403 ]
 	}
-	wait_for 40 sperrseite || { echo "keine Sperrseite für 192.0.2.7"; head -c 300 /tmp/e2e-sperrseite.html; exit 1; }
-	grep -q '<strong>192.0.2.7</strong>' /tmp/e2e-sperrseite.html || { echo "Sperrseite ohne Adresse"; exit 1; }
-	echo "OK Sperrseite: $(grep -o '<h1>[^<]*</h1>' /tmp/e2e-sperrseite.html)"
+	wait_for 40 gesperrt || { echo "192.0.2.7 bekommt von Caddy kein 403"; exit 1; }
+	# Sperrseite ab havora-proxy 0.36.0 (enable_caddy_error), vorher leeres 403
+	if dpkg --compare-versions "$(dpkg-query -W -f '${Version}' havora-proxy)" ge 0.36.0; then
+		grep -q 'Zugang vorübergehend gesperrt' /tmp/e2e-sperrseite.html || { echo "keine Sperrseite"; head -c 300 /tmp/e2e-sperrseite.html; exit 1; }
+		grep -q '<strong>192.0.2.7</strong>' /tmp/e2e-sperrseite.html || { echo "Sperrseite ohne Adresse"; exit 1; }
+		echo "OK Sperrseite: $(grep -o '<h1>[^<]*</h1>' /tmp/e2e-sperrseite.html)"
+	else
+		echo "MESSUNG Sperre ohne Sperrseite (havora-proxy < 0.36.0)"
+	fi
 	# Firewall-Bouncer übernimmt Anmeldesperren nicht (scenarios_not_containing),
 	# sonst sähe der Browser nur eine Zeitüberschreitung
 	if nft list set inet havora-crowdsec crowdsec-blacklists 2>/dev/null | grep -q '192\.0\.2\.7'; then

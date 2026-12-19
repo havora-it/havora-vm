@@ -423,9 +423,10 @@ def step_reachable():
         response, body = https("GET", f"sso.{d}", "/api/health")
     except OSError as e:
         fail(f"nicht erreichbar: {type(e).__name__}")
-    # Sperre im Caddy-Bouncer (havora-proxy >= 0.36.0): Sperrseite statt Dienst
-    if response.status == 403 and "gesperrt" in body.decode(errors="replace"):
-        fail("gesperrt (Sperrseite von CrowdSec)")
+    # Sperre im Caddy-Bouncer: 403 (ab havora-proxy 0.36.0 mit Sperrseite);
+    # /api/health von Authelia antwortet sonst immer 200
+    if response.status == 403:
+        fail("gesperrt (403" + (", Sperrseite" if "gesperrt" in body.decode(errors="replace") else "") + ")")
     print(f"OK erreichbar: HTTP {response.status}")
 
 
