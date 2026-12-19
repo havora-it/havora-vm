@@ -23,6 +23,10 @@ storage:
         # run-minimal.sh setzt den Fingerabdruck des Test-Tang ein
         - {url: http://10.91.0.20, thp: __TANG_THP__}
 access:
+  # Anmeldung von außen wie bisher (ADR 0042: identity.sso ist follows,
+  # ohne öffentlichen Dienst sonst intern; Prüfungen „von außen“ und
+  # Anmeldesperre brauchen sie)
+  exposure: {identity.sso: public}
   wireguard:
     address: 10.77.0.1/24
     peers:
