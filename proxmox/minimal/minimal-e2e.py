@@ -398,8 +398,11 @@ def step_samadcon_sso():
     ie.samba("user", "delete", new_user)
 
 
-def step_bruteforce(count="30"):
-    """Falsche Passwörter an /api/firstfactor (über Caddy); Antworten zählen."""
+def step_bruteforce(count="30", pause="0.2"):
+    """Falsche Passwörter an /api/firstfactor (über Caddy); Antworten zählen.
+    pause in Sekunden: 3 ist Menschentempo (nur havora/identity-login-bf,
+    Sperrseite); 0.2 löst zusätzlich crowdsecurity/http-generic-bf bzw.
+    LePresidente/http-generic-401-bf aus (4 h, auch in der Firewall)."""
     d = ie.domain()
     codes = {}
     for i in range(int(count)):
@@ -412,7 +415,7 @@ def step_bruteforce(count="30"):
         except OSError as e:
             codes[type(e).__name__] = codes.get(type(e).__name__, 0) + 1
             break
-        time.sleep(0.2)
+        time.sleep(float(pause))
     print(f"OK {sum(codes.values())} Fehlanmeldungen an sso: {codes}")
 
 

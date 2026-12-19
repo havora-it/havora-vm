@@ -281,7 +281,9 @@ bruteforce-authelia)
 	# havora/identity-login-bf, nur im Caddy-Bouncer (Sperrseite), nicht in
 	# der Firewall; 192.0.2.8 bleibt erreichbar, das interne Netz (lan) wird
 	# auch nach 8 Fehlanmeldungen nicht gesperrt
-	py extern 192.0.2.7 bruteforce 6
+	# Menschentempo (alle 3 s): Schnelles Feuer sperrt zusätzlich das
+	# Hub-Szenario LePresidente/http-generic-401-bf (4 h, auch nftables)
+	py extern 192.0.2.7 bruteforce 6 3
 	wait_for 60 sh -c "cscli decisions list -i 192.0.2.7 -o raw | grep -q 'havora/identity-login-bf'" || { echo "keine Decision havora/identity-login-bf für 192.0.2.7"; cscli alerts list; exit 1; }
 	echo "MESSUNG Sperre 192.0.2.7: $(decided 192.0.2.7)"
 	gesperrt() {
@@ -303,7 +305,7 @@ bruteforce-authelia)
 		echo "192.0.2.7 im nft-Set (Anmeldesperre gehört nur in Caddy)"; exit 1
 	fi
 	py extern 192.0.2.8 reachable
-	py lan 172.31.99.7 bruteforce 8
+	py lan 172.31.99.7 bruteforce 8 3
 	sleep 20
 	if cscli decisions list -i 172.31.99.7 -o raw | tail -n +2 | grep -q .; then echo "internes Netz gesperrt"; exit 1; fi
 	py lan 172.31.99.7 reachable
