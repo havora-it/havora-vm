@@ -327,7 +327,7 @@ check "forward-Policy drop: Container auf 0.0.0.0 von außen nicht erreichbar" m
 echo "== CrowdSec"
 check "Engine, Bouncer, sync, Import-Timer aktiv" cs dienste
 check "Keine Sperre für die normalen Nutzer (192.0.2.7) nach allen Prüfungen" sut "! cscli decisions list -o raw | grep -q '192.0.2.7'"
-check "Brute-Force auf Authelia (192.0.2.7) → Sperre per nftables, 192.0.2.8 frei" mc bruteforce-authelia
+check "Fehlanmeldungen an Authelia (192.0.2.7) → Sperrseite von CrowdSec, 192.0.2.8 und intern frei" mc bruteforce-authelia
 mc entsperren 192.0.2.7 >/dev/null 2>&1
 check "CrowdSec-Status grün" cs status
 

@@ -23,6 +23,10 @@ storage:
         # run-minimal.sh setzt den Fingerabdruck des Test-Tang ein
         - {url: http://10.91.0.20, thp: __TANG_THP__}
 access:
+  # Anmeldung von außen wie bisher (ADR 0042: identity.sso ist follows,
+  # ohne öffentlichen Dienst sonst intern; Prüfungen „von außen“ und
+  # Anmeldesperre brauchen sie)
+  exposure: {identity.sso: public}
   wireguard:
     address: 10.77.0.1/24
     peers:
@@ -40,6 +44,8 @@ modules: {optional: [oidctest]}
 backup: {zsync: {enabled: false}}
 crowdsec:
   allowlist: [192.0.2.200]
+  # Anmeldesperre kurz, damit der Ablauf im Lauf prüfbar ist (Vorgabe 10m)
+  login_ban_duration: 2m
 # Test-SMTP (smtp-sink.py) auf wg0 des Servers
 smtp:
   host: 10.77.0.1

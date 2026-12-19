@@ -398,8 +398,11 @@ def step_samadcon_sso():
     ie.samba("user", "delete", new_user)
 
 
-def step_bruteforce(count="30"):
-    """Falsche Passwörter an /api/firstfactor (über Caddy); Antworten zählen."""
+def step_bruteforce(count="30", pause="0.2"):
+    """Falsche Passwörter an /api/firstfactor (über Caddy); Antworten zählen.
+    pause in Sekunden: 3 ist Menschentempo (nur havora/identity-login-bf,
+    Sperrseite); 0.2 löst zusätzlich crowdsecurity/http-generic-bf bzw.
+    LePresidente/http-generic-401-bf aus (4 h, auch in der Firewall)."""
     d = ie.domain()
     codes = {}
     for i in range(int(count)):
@@ -412,7 +415,7 @@ def step_bruteforce(count="30"):
         except OSError as e:
             codes[type(e).__name__] = codes.get(type(e).__name__, 0) + 1
             break
-        time.sleep(0.2)
+        time.sleep(float(pause))
     print(f"OK {sum(codes.values())} Fehlanmeldungen an sso: {codes}")
 
 
@@ -420,9 +423,13 @@ def step_reachable():
     """sso über Caddy erreichbar (Exit-Code 0/1, für Sperr-Prüfungen)."""
     d = ie.domain()
     try:
-        response, _ = https("GET", f"sso.{d}", "/api/health")
+        response, body = https("GET", f"sso.{d}", "/api/health")
     except OSError as e:
         fail(f"nicht erreichbar: {type(e).__name__}")
+    # Sperre im Caddy-Bouncer: 403 (ab havora-proxy 0.36.0 mit Sperrseite);
+    # /api/health von Authelia antwortet sonst immer 200
+    if response.status == 403:
+        fail("gesperrt (403" + (", Sperrseite" if "gesperrt" in body.decode(errors="replace") else "") + ")")
     print(f"OK erreichbar: HTTP {response.status}")
 
 
