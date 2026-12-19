@@ -40,6 +40,8 @@ modules: {optional: [oidctest]}
 backup: {zsync: {enabled: false}}
 crowdsec:
   allowlist: [192.0.2.200]
+  # Anmeldesperre kurz, damit der Ablauf im Lauf prüfbar ist (Vorgabe 10m)
+  login_ban_duration: 2m
 # Test-SMTP (smtp-sink.py) auf wg0 des Servers
 smtp:
   host: 10.77.0.1

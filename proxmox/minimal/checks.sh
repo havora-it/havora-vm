@@ -275,16 +275,41 @@ print(sum(v.get(\"parsed\", 0) for k, v in d.items() if \"ssh.service\" in k))')
 	echo "MESSUNG zerlegt: Caddy $(parsed havora-proxy-caddy), sshd $(parsed ssh.service)"
 	;;
 bruteforce-authelia)
-	# Fehlanmeldungen an Authelia von 192.0.2.7 über Caddy: Sperre durch
-	# CrowdSec, der nftables-Bouncer verwirft danach die Pakete; 192.0.2.8
-	# bleibt erreichbar
-	py extern 192.0.2.7 bruteforce 30
-	wait_for 60 sh -c "[ -n \"\$(cscli decisions list -i 192.0.2.7 -o raw | tail -n +2)\" ]" || { echo "keine Decision für 192.0.2.7"; cscli alerts list; exit 1; }
+	# Anmeldesperre (havora-identity >= 0.61.0, havora-crowdsec >= 0.7.0,
+	# havora-proxy >= 0.36.0): 6 Fehlanmeldungen an Authelia von 192.0.2.7
+	# über Caddy sperren die Adresse über das Szenario
+	# havora/identity-login-bf, nur im Caddy-Bouncer (Sperrseite), nicht in
+	# der Firewall; 192.0.2.8 bleibt erreichbar, das interne Netz (lan) wird
+	# auch nach 8 Fehlanmeldungen nicht gesperrt
+	py extern 192.0.2.7 bruteforce 6
+	wait_for 60 sh -c "cscli decisions list -i 192.0.2.7 -o raw | grep -q 'havora/identity-login-bf'" || { echo "keine Decision havora/identity-login-bf für 192.0.2.7"; cscli alerts list; exit 1; }
 	echo "MESSUNG Sperre 192.0.2.7: $(decided 192.0.2.7)"
-	wait_for 40 sh -c "nft list table ip crowdsec | grep -q '192.0.2.7'" || { echo "nicht im nft-Set"; exit 1; }
-	wait_for 30 sh -c "! ip netns exec extern ping -c1 -W2 -I 192.0.2.7 192.0.2.1" || { echo "192.0.2.7 kommt noch durch"; exit 1; }
-	if py extern 192.0.2.7 reachable; then echo "sso von 192.0.2.7 noch erreichbar"; exit 1; fi
+	sperrseite() {
+		[ "$(ip netns exec extern curl -sk -o /tmp/e2e-sperrseite.html -w '%{http_code}' --max-time 5 \
+			--interface 192.0.2.7 --resolve "sso.$domain:443:192.0.2.1" "https://sso.$domain/")" = 403 ] &&
+			grep -q 'Zugang vorübergehend gesperrt' /tmp/e2e-sperrseite.html
+	}
+	wait_for 40 sperrseite || { echo "keine Sperrseite für 192.0.2.7"; head -c 300 /tmp/e2e-sperrseite.html; exit 1; }
+	grep -q '<strong>192.0.2.7</strong>' /tmp/e2e-sperrseite.html || { echo "Sperrseite ohne Adresse"; exit 1; }
+	echo "OK Sperrseite: $(grep -o '<h1>[^<]*</h1>' /tmp/e2e-sperrseite.html)"
+	# Firewall-Bouncer übernimmt Anmeldesperren nicht (scenarios_not_containing),
+	# sonst sähe der Browser nur eine Zeitüberschreitung
+	if nft list set inet havora-crowdsec crowdsec-blacklists 2>/dev/null | grep -q '192\.0\.2\.7'; then
+		echo "192.0.2.7 im nft-Set (Anmeldesperre gehört nur in Caddy)"; exit 1
+	fi
 	py extern 192.0.2.8 reachable
+	py lan 172.31.99.7 bruteforce 8
+	sleep 20
+	if cscli decisions list -i 172.31.99.7 -o raw | tail -n +2 | grep -q .; then echo "internes Netz gesperrt"; exit 1; fi
+	py lan 172.31.99.7 reachable
+	echo "OK intern (172.31.99.7) nach 8 Fehlanmeldungen nicht gesperrt"
+	;;
+sperre-ablauf)
+	# Nach Ablauf der Sperre (crowdsec.login_ban_duration, hier 2m) geht es
+	# von allein wieder: Decision weg, sso antwortet ohne Sperrseite
+	wait_for 240 sh -c "! cscli decisions list -i '$2' -o raw | grep -q 'havora/identity-login-bf'" || { echo "Sperre für $2 läuft nicht ab"; exit 1; }
+	wait_for 40 py extern "$2" reachable || { echo "$2 nach Ablauf nicht erreichbar"; exit 1; }
+	echo "OK Sperre von $2 abgelaufen, wieder erreichbar"
 	;;
 erneuerung)
 	# Caddy verwaltet das Zertifikat selbst (Erneuerung ab 2/3 der Laufzeit):
@@ -340,13 +365,15 @@ samba-netze)
 	exit $rc
 	;;
 authelia-szenario)
-	# Die Fehlanmeldungen (bruteforce-authelia) erkennt das Szenario der
-	# Collection LePresidente/authelia aus dem Journal von Authelia
-	wait_for 60 sh -c "cscli alerts list -o json | grep -q 'LePresidente/authelia-bf'" || { cscli alerts list; exit 1; }
+	# Die Fehlanmeldungen (bruteforce-authelia) erkennt das Szenario
+	# havora/identity-login-bf (Parser havora/identity-login-logs) aus dem
+	# Journal von Authelia; die Collection LePresidente/authelia ist entfernt
+	wait_for 60 sh -c "cscli alerts list -o json | grep -q 'havora/identity-login-bf'" || { cscli alerts list; exit 1; }
+	if cscli collections list -o raw | grep -q 'LePresidente/authelia'; then echo "LePresidente/authelia noch installiert"; exit 1; fi
 	cscli alerts list -o json | python3 -c '
 import json, sys
 alerts = json.load(sys.stdin) or []
-seen = sorted({(a["scenario"], a["source"]["value"]) for a in alerts if "authelia" in a["scenario"]})
+seen = sorted({(a["scenario"], a["source"]["value"]) for a in alerts if "login" in a["scenario"] or "authelia" in a["scenario"]})
 print("MESSUNG Authelia-Szenarien:", seen)'
 	echo "MESSUNG Authelia zerlegt: $(parsed havora-identity-authelia)"
 	;;

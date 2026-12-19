@@ -179,8 +179,9 @@ check "forward-Policy drop: Container auf 0.0.0.0 von außen nicht erreichbar" m
 echo "== CrowdSec"
 check "Engine, Bouncer, sync, Import-Timer aktiv" cs dienste
 check "Zugriffe von Caddy und sshd werden zerlegt" mc erfassung
-check "Brute-Force auf Authelia (192.0.2.7) → Sperre per nftables, 192.0.2.8 frei" mc bruteforce-authelia
-check "Szenario LePresidente/authelia-bf aus dem Journal von Authelia" mc authelia-szenario
+check "Fehlanmeldungen an Authelia (192.0.2.7) → Sperrseite von CrowdSec, 192.0.2.8 und intern frei" mc bruteforce-authelia
+check "Szenario havora/identity-login-bf aus dem Journal von Authelia" mc authelia-szenario
+check "Anmeldesperre läuft ab (2 min), 192.0.2.7 wieder frei" mc sperre-ablauf 192.0.2.7
 mc entsperren 192.0.2.7 >/dev/null 2>&1
 check "CrowdSec-Status grün" cs status
 
