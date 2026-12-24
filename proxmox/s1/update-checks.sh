@@ -24,8 +24,10 @@ users() {
 	done
 }
 active() { # [-M <user>@ --user]
+	# ohne die kurzlebigen Healthcheck-Units von Podman (<container-id>-<zufall>.service/.timer):
+	# Ein gerade laufender Healthcheck ist danach zu Recht weg (rel1224 Lauf 4)
 	systemctl "$@" list-units --state=active --type=service,socket,timer,target \
-		--no-legend --plain 2>/dev/null | awk '{print $1}'
+		--no-legend --plain 2>/dev/null | awk '{print $1}' | grep -Ev '^[0-9a-f]{64}-[0-9a-f]{16}\.(service|timer)$'
 }
 
 # <manager> <unit> <ActiveEnterTimestampMonotonic> <MainPID> je aktivem Dienst
