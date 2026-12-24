@@ -5,12 +5,18 @@
 #
 # Auf dem Testserver als root, über stdin: ssh … sh -s <prüfung> < update-checks.sh
 #   vorher   aktive Units (System und Dienste-Manager hv-*) nach /root/update-vorher.txt
+#            und Startzeitpunkt jedes aktiven Diensts nach /root/update-vorher-dienste.txt
 #   nachher  jede vorher aktive Unit läuft wieder (entfallene Unit-Dateien
-#            ausgenommen), systemctl --failed leer, havora-container-dns
-#            antwortet (wenn eingeschaltet), Container mit Healthcheck healthy
-# Exit-Code 0 = OK; Meldungen auf stdout.
+#            ausgenommen), kein Dienst neu gestartet (ActiveEnterTimestamp bzw.
+#            MainPID anders, freehold-core#231: Updates stoppen keine Dienste),
+#            systemctl --failed leer, havora-container-dns antwortet (wenn
+#            eingeschaltet), Container mit Healthcheck healthy
+# UPDATE_NEUSTART_ERLAUBT: Dienste, die neu starten dürfen, getrennt durch
+# Leerzeichen, als <manager>/<unit> (manager: system bzw. hv-…), z. B. weil
+# das Update sie bewusst ersetzt. Exit-Code 0 = OK; Meldungen auf stdout.
 set -u
 list=/root/update-vorher.txt
+services=/root/update-vorher-dienste.txt
 
 users() {
 	getent passwd | awk -F: '$1 ~ /^hv-/ {print $1}' | while read -r u; do
@@ -22,6 +28,24 @@ active() { # [-M <user>@ --user]
 		--no-legend --plain 2>/dev/null | awk '{print $1}'
 }
 
+# <manager> <unit> <ActiveEnterTimestampMonotonic> <MainPID> je aktivem Dienst
+# (Vorlage .koordinator/uebergaben/off108/sv.sh)
+started() { # <manager> [systemctl-Optionen]
+	m=$1
+	shift
+	systemctl "$@" list-units --type=service --state=active --no-legend --plain 2>/dev/null | awk '{print $1}' |
+		while read -r u; do
+			printf '%s %s %s\n' "$m" "$u" "$(systemctl "$@" show -p ActiveEnterTimestampMonotonic,MainPID --value "$u" |
+				tr '\n' ' ' | sed 's/ *$//')"
+		done
+}
+all_started() {
+	started system
+	for u in $(users); do
+		started "$u" --user -M "$u@"
+	done
+}
+
 case ${1:-} in
 vorher)
 	{
@@ -30,7 +54,8 @@ vorher)
 			active --user -M "$u@" | sed "s/^/$u /"
 		done
 	} >"$list"
-	echo "$(wc -l <"$list") aktive Units gemerkt"
+	all_started >"$services"
+	echo "$(wc -l <"$list") aktive Units gemerkt, $(wc -l <"$services") Dienste mit Startzeitpunkt"
 	;;
 nachher)
 	[ -s "$list" ] || { echo "$list fehlt (vorher nicht gelaufen)"; exit 1; }
@@ -57,6 +82,24 @@ nachher)
 	if [ -n "$missing" ]; then
 		echo "nach dem Update nicht mehr aktiv:$missing"
 		fail=1
+	fi
+	# In beiden Listen aktiv, Startzeitpunkt oder MainPID anders: neu gestartet
+	if [ -s "$services" ]; then
+		now=$(mktemp)
+		all_started >"$now"
+		restarted=$(awk 'NR == FNR {b[$1 " " $2] = $3 " " $4; next}
+			(($1 " " $2) in b) && b[$1 " " $2] != ($3 " " $4) {print $1 "/" $2}' "$services" "$now" |
+			while read -r s; do
+				case " ${UPDATE_NEUSTART_ERLAUBT:-} " in *" $s "*) ;; *) echo "$s" ;; esac
+			done | xargs)
+		echo "MESSUNG durch das Update neu gestartete Dienste: $(echo "$restarted" | wc -w) von $(wc -l <"$now")${restarted:+: $restarted}"
+		rm -f "$now"
+		if [ -n "$restarted" ]; then
+			echo "Dienste neu gestartet: $restarted"
+			fail=1
+		fi
+	else
+		echo "$services fehlt (vorher mit altem Skript): Neustarts nicht gemessen"
 	fi
 	failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}')
 	for u in $(users); do
@@ -93,7 +136,7 @@ nachher)
 		echo "Container nicht healthy: $bad"
 		fail=1
 	fi
-	[ "$fail" -eq 0 ] && echo "alle vorher aktiven Units laufen, nichts failed, Container healthy"
+	[ "$fail" -eq 0 ] && echo "alle vorher aktiven Units laufen, kein Dienst neu gestartet, nichts failed, Container healthy"
 	exit "$fail"
 	;;
 *)
